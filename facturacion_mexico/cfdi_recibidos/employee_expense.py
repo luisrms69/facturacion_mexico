@@ -732,7 +732,7 @@ def ingest_xml_batch(expense_claim: str, file_urls) -> dict:
 		name = url.split("/")[-1]
 		try:
 			res = ingest_xml(_read_file_bytes(url), ec.company, file_name=name)
-		except Exception as e:  # noqa: BLE001 — un archivo malo no debe abortar el lote
+		except Exception as e:  # un archivo malo no debe abortar el lote
 			ingested.append({"file": name, "status": "Error", "message": str(e)[:160], "cfdi": None})
 			continue
 		cfdi = res.get("cfdi_recibido")
