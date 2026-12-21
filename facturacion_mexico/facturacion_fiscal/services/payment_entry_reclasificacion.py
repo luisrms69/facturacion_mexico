@@ -119,6 +119,45 @@ def cancelar_reclasificacion_payment_entry(doc, method=None):
 
 
 # ---------------------------------------------------------------------------
+# Reclasificación fiscal en Purchase Invoice con Is Paid (pago integrado)
+# ---------------------------------------------------------------------------
+
+
+def reclasificar_iva_purchase_invoice_is_paid(doc, method=None):
+	"""Hook `validate` de Purchase Invoice.
+
+	    Cuando una Purchase Invoice se contabiliza con **Is Paid**, el pago al proveedor se reconoce dentro
+	    de la propia factura (no hay Payment Entry posterior que la liquide). En consecuencia, el IVA deja de
+	    estar "pendiente de pago" y queda acreditable en el mismo acto. Se REUTILIZA el mismo
+	    `Mapeo Reclasificacion Fiscal Payment Entry` (tipo "Pago") que usa el Payment Entry: cada cuenta de
+	    impuesto se reapunta a su `cuenta_destino` (p. ej. 119→118), de modo que el GL nativo de la factura ya
+	    asienta el IVA en la cuenta acreditable.
+
+	Aplica a CUALQUIER Purchase Invoice con Is Paid, sea ordinaria o derivada de Expense Claim (no hay
+	trato particular por origen). Idempotente: si la cuenta ya es destino, no hay mapeo origen y no cambia.
+	Las facturas no pagadas (is_paid=0) no se tocan: su reclasificación sigue ocurriendo al liquidarse por
+	Payment Entry. La cancelación la reversa el GL nativo de la factura (sin manejo adicional)."""
+	if not doc.get("is_paid"):
+		return
+	tipo_operacion = _DOCTYPES_SOPORTADOS.get("Purchase Invoice")  # "Pago"
+	for tax in doc.get("taxes", []):
+		if not tax.account_head:
+			continue
+		destino = frappe.db.get_value(
+			"Mapeo Reclasificacion Fiscal Payment Entry",
+			{
+				"company": doc.company,
+				"tipo_operacion": tipo_operacion,
+				"cuenta_origen": tax.account_head,
+				"activo": 1,
+			},
+			"cuenta_destino",
+		)
+		if destino and destino != tax.account_head:
+			tax.account_head = destino
+
+
+# ---------------------------------------------------------------------------
 # Cálculo de grupos
 # ---------------------------------------------------------------------------
 

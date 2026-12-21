@@ -320,6 +320,21 @@
    "read_only": 1
   },
   {
+   "fieldname": "fm_expense_claim",
+   "label": "Comprobación de Gastos",
+   "fieldtype": "Link",
+   "options": "Expense Claim",
+   "read_only": 1,
+   "description": "Expense Claim al que pertenece este CFDI (trazabilidad: comprobación ↔ CFDI ↔ Purchase Invoice ↔ Payment Entry)."
+  },
+  {
+   "fieldname": "fm_expense_claim_detail",
+   "label": "Renglón de la Comprobación",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "description": "Nombre de la fila (Expense Claim Detail) asociada a este CFDI, para herencia de dimensiones y conciliación de la cuenta de control."
+  },
+  {
    "fieldname": "section_conceptos",
    "label": "Conceptos del XML",
    "fieldtype": "Section Break"

@@ -1,60 +1,76 @@
 # CONTINUITY.md — facturacion_mexico
 
-**Fecha:** 2026-11-17
-**Rama activa:** `fix/fixture-duplicado-sales-invoice-module`
-**Tarea actual:** Elimina el fixture duplicado `custom_fields_sales_invoice.json` que revertía el
-módulo de 3 campos de Sales Invoice en cada `bench migrate`. En `/ship pr` (v1.10.3).
+**Fecha:** 2026-12-21
+**Rama activa:** `feat/expense-claim-cfdi-control`
+**Tarea actual:** Comprobación de gastos MX (Alt A) + reclasificación de IVA en Purchase Invoice con
+`Is Paid`. En `/ship pr` hacia `main` con bump **v1.11.0** (MINOR). Sin merge (lo hace el usuario).
 
 ---
 
 ## Recuperación rápida
 
 Estoy trabajando en:
-La causa raíz de que `module="Facturacion Mexico"` reapareciera tras corregir el dato: Frappe importa
-**todos** los `.json` de `fixtures/` (`os.listdir`, orden alfabético), no solo los de `hooks.py`.
-`custom_fields_sales_invoice.json` (residuo de PR #51) se importaba **después** de `custom_field.json`
-y sobrescribía los 3 campos de SI con módulo obsoleto + opciones de `fm_fiscal_status` sin
-`E-RECEIPT`/`E-RECEIPT-FACTURADO`.
+El flujo fiscal de comprobación de gastos del empleado (Alt A): un **Expense Claim** genera **N
+Purchase Invoice** (una por CFDI) contabilizadas con **`Is Paid` contra una cuenta de control** (pasivo
+no-efectivo que netea a cero), el pasivo con el empleado es la cuenta nativa
+`company.default_expense_claim_payable_account`, y el reembolso es **un único Payment Entry**. Revisión
+fiscal integrada en un diálogo del Expense Claim: procesa XML ya adjuntos (nativo), asocia por importe o
+manual, asigna cuenta por concepto, resuelve diferencias sin comprobante (división asistida de renglón),
+autoriza gastos sin CFDI (Comment atribuible), genera PIs en borrador y las contabiliza en bloque.
 
 Objetivo inmediato:
-`/ship pr` hacia `main` con bump **v1.10.3** (PATCH). Sin merge (lo hace el usuario).
+`/ship pr` hacia `main` con bump **v1.11.0** (MINOR). Sin merge (lo hace el usuario).
 
 Criterio de avance:
-PR con el residuo eliminado + test ampliado; tras merge: `/sync-check` + `/ship release` v1.10.3.
-Validación post-despliegue en staging: `bench migrate` y confirmar que los 3 campos conservan
-`module=Facturacion Fiscal` y las opciones completas de E-Receipt. (No re-ejecutar SQL
-preventivamente — con el residuo eliminado, migrate re-estampa desde `custom_field.json`.)
+PR verde (tests por impacto + CI); tras merge: `/sync-check` + `/ship release` v1.11.0. Despliegue:
+`bench migrate` (campos nuevos en DocTypes propios).
 
 ---
 
 ## Estado actual (implementado en la rama)
 
-- **Eliminado** `facturacion_mexico/fixtures/custom_fields_sales_invoice.json` (residuo de #51). Los 3
-  campos (`fm_fiscal_section`, `fm_fiscal_status`, `fm_factura_fiscal_mx`) quedan definidos de forma
-  canónica y completa en `custom_field.json` (module=Facturacion Fiscal, opciones completas).
-- **`tests/test_fixtures_module_integrity.py` ampliado:** escanea TODOS los `fixtures/*.json` —
-  guarda contra módulos fuera de `modules.txt` (en cualquier fixture) y contra Custom Fields
-  duplicados entre archivos. Simulación confirmó que ambas guardas disparan con el residuo presente.
-- `__init__.py` — bump `1.10.2 → 1.10.3` (PATCH).
+- **`cfdi_recibidos/employee_expense.py` (nuevo):** orquestación de la comprobación (config/candado fiscal,
+  asociación CFDI↔renglón, cuenta directa por concepto, autorización de gastos sin CFDI, división asistida
+  de diferencias, generación en borrador + contabilización en bloque, estado de conciliación).
+- **`public/js/expense_claim_fiscal.js` (nuevo):** diálogo "Revisión fiscal de gastos" en Expense Claim.
+- **`cfdi_recibidos/services/purchase_invoice_builder.py`:** rama gasto‑empleado (Is Paid → cuenta de
+  control, renglón con cuenta directa sin exigir ítem, fecha de pago = `expense_date`, `due_date ≥ bill_date`).
+- **`facturacion_fiscal/services/payment_entry_reclasificacion.py`:** corrección GENERAL — hook `validate`
+  de Purchase Invoice reclasifica el IVA (119→118) para **cualquier** PI con `Is Paid`, reutilizando el
+  `Mapeo Reclasificacion Fiscal Payment Entry`. El pago por Payment Entry no cambia.
+- **`hooks.py`:** `doc_events` Expense Claim `before_submit` (candado + redirección a control), Purchase
+  Invoice `validate` (reclasificación IVA Is Paid), `doctype_js` Expense Claim.
+- **DocTypes propios:** `CFDI Recibido` (+ `fm_expense_claim`, `fm_expense_claim_detail`),
+  `Facturacion Mexico Company Settings` (+ `fm_cuenta_control_empleados`). Prefijo `fm_`.
+- `__init__.py` — bump `1.10.4 → 1.11.0` (MINOR).
 
-Validado en `test-facturacion.localhost`: 7/7 del test de integridad; ruff OK.
+Validado por impacto en `test-facturacion.localhost`: reclasificación 14/14, mapeo departamento 8/8,
+resolvedor de ítems 21/21; ruff/prettier OK. Ciclo contable real validado por el usuario en GUI
+(HR-EXP-2026-00022: control 0, proveedores 0, pasivo empleado 0, un Payment Entry).
 
 ---
 
 ## Decisiones vigentes no evidentes en el código
 
-- Frappe importa fixtures por **carpeta** (`import_fixtures` → `os.listdir(fixtures/)`), no por la lista
-  `fixtures` de `hooks.py` (esa lista solo rige el export). → cualquier `.json` en `fixtures/` se
-  importa; dos archivos con el mismo Custom Field `name` se sobrescriben (último alfabético gana).
-- Los roles "Facturacion Mexico User/Manager/System Manager" (`role.json`/`docperm.json`) son nombres
-  de rol legítimos, **no** referencias de módulo.
+- La familia SAT para la sugerencia de cuenta sale del **departamento de ORIGEN** (Expense Claim →
+  empleado), con el mapeo existente `Mapeo Departamento CFDI Recibido`; **sin default ni nombres
+  codificados**. Sin departamento/mapeo → selección manual sin mensajes emergentes.
+- La reclasificación IVA de PI `Is Paid` y la del Payment Entry son el **mismo** mapeo; no se duplican
+  (una PI Is Paid no recibe Payment Entry contra ella).
 
-### Pendientes conocidos (NO bloqueantes del PR)
-1. Tras merge + despliegue: `bench migrate` en staging y verificar los 3 campos.
-2. Observación relacionada (fuera de alcance): `test_records.json` también se importa en cada migrate
-   por el mismo mecanismo de carpeta; revisar aparte si procede.
+### Limitaciones operativas aceptadas (documentadas)
+1. **IVA no acreditable** (CFDI no deducible): tratamiento manual editando la PI en borrador antes de
+   contabilizar (no automatizado).
+2. **Sugerencia de cuenta** requiere que el departamento del empleado esté mapeado; si no, selección manual.
+3. Al crear un **departamento nuevo** debe configurarse su fila Departamento→Familia SAT.
+
+### Issues pendientes (no bloquean el PR)
+- #253 — ocultar el botón «Validar» hasta completar la revisión fiscal.
+- #254 — el resolvedor aprende de las cuentas seleccionadas manualmente.
+- (#255 cerrado `not planned`.)
 
 ---
 
 ## No commitear
-- `facturacion_mexico/one_offs/*` · `docs/audit/*` · `scripts/*` locales · `working_docs/private/`.
+- `facturacion_mexico/one_offs/*` · `docs/audit/*` · `utils/masters/*` · `scripts/*` locales ·
+  `working_docs/private/` · inventario privado (vive en hrms_mexico).

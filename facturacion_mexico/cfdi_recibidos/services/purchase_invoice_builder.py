@@ -16,7 +16,7 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import flt
+from frappe.utils import flt, getdate
 
 from facturacion_mexico.cfdi_recibidos.services.tax_resolver import resolve_taxes
 
@@ -83,13 +83,22 @@ def _build_purchase_invoice(cfdi_recibido_name: str) -> dict:
 	if recovery is not None:
 		return recovery
 
-	_validate_all_conceptos_classified(cfdi_doc)
-
-	# Resolver y escribir expense_account en cada concepto (en memoria)
-	config = _load_resolution_config(cfdi_doc.company)
-	_resolve_all_expense_accounts(cfdi_doc, config)
+	# Comprobación de gastos (Alt A): la cuenta de gasto la elige Contabilidad directamente en cada
+	# concepto (concepto.expense_account); el renglón de la PI va con cuenta + descripción, sin exigir
+	# item_code (ERPNext lo permite). Las compras ordinarias conservan la clasificación por ítem.
+	if getattr(cfdi_doc, "fm_expense_claim", None):
+		_validate_employee_expense_accounts(cfdi_doc)
+	else:
+		_validate_all_conceptos_classified(cfdi_doc)
+		config = _load_resolution_config(cfdi_doc.company)
+		_resolve_all_expense_accounts(cfdi_doc, config)
 
 	pi = _build_pi_doc(cfdi_doc)
+	# Comprobación de gastos (Alt A): SOLO si el CFDI está vinculado a un Expense Claim, la compra se
+	# registra como pagada por el empleado (Is Paid contra la cuenta de control). Las compras ordinarias
+	# (sin fm_expense_claim) NO se alteran: conservan is_paid=0 y el flujo normal de facturacion_mexico.
+	if getattr(cfdi_doc, "fm_expense_claim", None):
+		_apply_employee_expense_payment(pi, cfdi_doc)
 	pi.insert(ignore_permissions=True)
 
 	_validate_grand_total(pi, cfdi_doc)
@@ -145,35 +154,45 @@ def _resolve_all_expense_accounts(cfdi_doc, config: dict):
 		concepto.expense_account = _resolve_one(concepto, cfdi_doc.company, mode, family, formato)
 
 
-def _resolve_one(concepto, company: str, mode: str, family: str | None, formato: str) -> str:
+def _resolve_one(
+	concepto, company: str, mode: str, family: str | None, formato: str, raise_on_fail: bool = True
+):
 	"""
 	Resuelve la cuenta de gasto para un concepto. Retorna el nombre de la Account.
-	Lanza ValidationError si no puede resolver.
+
+	`raise_on_fail=True` (conversión): lanza ValidationError si no puede resolver (controles estrictos).
+	`raise_on_fail=False` (sugerencia): devuelve None en vez de lanzar — NO emite `frappe.throw`, por lo
+	que no genera mensajes emergentes durante las sugerencias. La LÓGICA de resolución es idéntica en
+	ambos casos (prefijo `familia-sufijo`); solo cambia si un fallo lanza o retorna None.
 	"""
 	label = concepto.item_code or concepto.description or "?"
+
+	def _fail(msg):
+		if raise_on_fail:
+			frappe.throw(msg, frappe.ValidationError)
+		return None
 
 	if mode == "Manual":
 		account = getattr(concepto, "expense_account", None) or ""
 		if not account:
-			frappe.throw(
+			return _fail(
 				_(
 					"Concepto '{0}': Cuenta de Gasto vacía. "
 					"En modo Manual seleccione la cuenta en cada concepto antes de convertir."
-				).format(label),
-				frappe.ValidationError,
+				).format(label)
 			)
-		_validate_account(account, company, label)
+		if raise_on_fail:
+			_validate_account(account, company, label)
 		return account
 
 	# Automatico CoA SAT
 	subcuenta = _get_sufijo_sat(concepto.item_group)
 	if not subcuenta:
-		frappe.throw(
+		return _fail(
 			_(
 				"Concepto '{0}': el Grupo de Gasto '{1}' no tiene código SAT configurado "
 				"(fm_codigo_sufijo_sat vacío). No se puede resolver automáticamente."
-			).format(label, concepto.item_group or "—"),
-			frappe.ValidationError,
+			).format(label, concepto.item_group or "—")
 		)
 
 	prefix = _build_prefix(formato, family, subcuenta)
@@ -193,27 +212,25 @@ def _resolve_one(concepto, company: str, mode: str, family: str | None, formato:
 		return accounts[0]
 
 	if len(accounts) == 0:
-		frappe.throw(
+		return _fail(
 			_(
 				"No se pudo resolver una cuenta contable válida para el concepto '{0}'. "
 				"No existe ninguna cuenta activa e imputable con account_number que empiece por '{1}'. "
 				"Verifique el CoA o use modo Manual."
-			).format(label, prefix),
-			frappe.ValidationError,
+			).format(label, prefix)
 		)
 
-	frappe.throw(
+	return _fail(
 		_(
 			"Hay {0} cuentas con account_number que empieza por '{1}': {2}. "
 			"Debe existir exactamente una cuenta imputable bajo ese prefijo. "
 			"Corrija el CoA o use modo Manual."
-		).format(len(accounts), prefix, ", ".join(accounts[:3])),
-		frappe.ValidationError,
+		).format(len(accounts), prefix, ", ".join(accounts[:3]))
 	)
 
 
 def _build_prefix(formato_coa: str, family: str, subcuenta: str) -> str:
-	"""Construye el prefijo para buscar account_number en CoA."""
+	"""Construye el prefijo CON familia para buscar account_number en CoA."""
 	sub = subcuenta.zfill(2)
 	if formato_coa == "###-##-###":
 		return f"{family}-{sub}-"
@@ -298,9 +315,11 @@ def _validate_all_conceptos_classified(cfdi_doc):
 
 
 def _check_idempotency(cfdi_doc) -> "dict | None":
+	# Solo cuentan las Purchase Invoice VIGENTES (borrador o contabilizada). Una PI CANCELADA
+	# (docstatus=2) no bloquea ni se "recupera": el UUID queda libre para generar una nueva.
 	existing = frappe.db.get_value(
 		"Purchase Invoice",
-		{"fm_cfdi_uuid": cfdi_doc.uuid},
+		{"fm_cfdi_uuid": cfdi_doc.uuid, "docstatus": ["<", 2]},
 		["name", "fm_cfdi_recibido", "grand_total"],
 		as_dict=True,
 	)
@@ -382,6 +401,63 @@ def _build_pi_doc(cfdi_doc):
 	return pi
 
 
+def _apply_employee_expense_payment(pi, cfdi_doc):
+	"""Alt A — compra pagada por el empleado: Purchase Invoice con `Is Paid` contra la cuenta de
+	CONTROL (pasivo no-efectivo), saldando el pasivo al proveedor dentro de la misma PI (sin banco,
+	sin Journal Entry). La fecha de pago declarada = `expense_date` del renglón del Expense Claim
+	(distinta de la emisión del CFDI). Aplica el candado de configuración (Etapa 1)."""
+	from facturacion_mexico.cfdi_recibidos.employee_expense import validate_expense_fiscal_config
+
+	cfg = validate_expense_fiscal_config(cfdi_doc.company)  # bloquea si falta cuenta de control/pasivo
+
+	# fecha real de pago al proveedor = fecha declarada del gasto (renglón del Expense Claim)
+	if cfdi_doc.get("fm_expense_claim_detail"):
+		exp_date = frappe.db.get_value(
+			"Expense Claim Detail", cfdi_doc.fm_expense_claim_detail, "expense_date"
+		)
+		if exp_date:
+			pi.set_posting_time = 1
+			pi.posting_date = exp_date
+			# `due_date` no puede ser anterior a `bill_date` (fecha del CFDI) — validación nativa de
+			# ERPNext. Al ser Is Paid (pago inmediato) la fecha de vencimiento es formal; se fija al
+			# máximo entre la fecha declarada del gasto y la del comprobante, respetando ambas fechas.
+			if pi.bill_date and getdate(exp_date) < getdate(pi.bill_date):
+				pi.due_date = pi.bill_date
+			else:
+				pi.due_date = exp_date
+
+	pi.is_paid = 1
+	pi.cash_bank_account = cfg["control_account"]
+	pi.calculate_taxes_and_totals()
+	pi.paid_amount = pi.grand_total
+	pi.base_paid_amount = pi.base_grand_total or pi.grand_total
+
+
+def _employee_expense_uom() -> str:
+	"""UOM para el renglón de PI sin ítem (gasto-empleado). Cosmética para un gasto no inventariable:
+	preferimos la pieza SAT; si no está habilitada, la primera UOM habilitada del sistema."""
+	if frappe.db.get_value("UOM", "H87 - Pieza", "enabled"):
+		return "H87 - Pieza"
+	enabled = frappe.get_all("UOM", filters={"enabled": 1}, pluck="name", limit=1)
+	return enabled[0] if enabled else "H87 - Pieza"
+
+
+def _validate_employee_expense_accounts(cfdi_doc):
+	"""Gasto-empleado: cada concepto debe tener cuenta de gasto asignada por Contabilidad. No exige
+	item_code (el renglón de la PI se arma con cuenta + descripción)."""
+	faltan = [c for c in (cfdi_doc.conceptos or []) if not getattr(c, "expense_account", None)]
+	if faltan:
+		frappe.throw(
+			_(
+				"No se puede generar la factura de compra: {0} concepto(s) sin cuenta contable. "
+				"Asigne la cuenta en la revisión fiscal."
+			).format(len(faltan)),
+			frappe.ValidationError,
+		)
+	for c in cfdi_doc.conceptos or []:
+		_validate_account(c.expense_account, cfdi_doc.company, c.description or "?")
+
+
 def _append_item(pi, concepto, cfdi_doc=None):
 	item = {
 		"item_code": concepto.item_code,
@@ -390,6 +466,13 @@ def _append_item(pi, concepto, cfdi_doc=None):
 		"rate": flt(concepto.unit_price),
 		"expense_account": concepto.expense_account,
 	}
+	# Renglón sin ítem (gasto-empleado con cuenta directa): ERPNext exige item_name/uom/factor.
+	if not concepto.item_code:
+		item["item_name"] = (concepto.description or concepto.sat_product_key or "Gasto")[:140]
+		_uom = _employee_expense_uom()
+		item["uom"] = _uom
+		item["stock_uom"] = _uom
+		item["conversion_factor"] = 1
 	if cfdi_doc and cfdi_doc.cost_center:
 		item["cost_center"] = cfdi_doc.cost_center
 	if cfdi_doc and cfdi_doc.project:
