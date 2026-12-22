@@ -143,40 +143,7 @@ jobs:
       - name: Run Tests
         working-directory: /home/runner/frappe-bench
         run: |
-          # --- DIAGNÓSTICO TEMPORAL de bloqueos InnoDB (solo lectura) ---
-          # El sampler ESCRIBE A ARCHIVO (no solo stdout); al final se vuelca con `cat`, de modo que
-          # PROCESSLIST y ENGINE INNODB STATUS queden garantizados aunque --failfast corte el step.
-          # Prioriza PROCESSLIST + ENGINE STATUS (identifican la 2a conexión). Solo lectura.
-          MYSQL="mariadb --host 127.0.0.1 --port 3306 -u root -proot"
-          DIAG="$GITHUB_WORKSPACE/innodb_diag.txt"; : > "$DIAG"
-          (
-            n=0
-            while [ "$n" -lt 3 ]; do
-              W=$($MYSQL -N -e "SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_state='LOCK WAIT'" 2>/dev/null || echo 0)
-              if [ "${W:-0}" -gt 0 ]; then
-                n=$((n+1))
-                {
-                  echo "################ CAPTURA $n — LOCK WAIT $(date -u +%H:%M:%S) ################"
-                  echo "===== SHOW FULL PROCESSLIST ====="; $MYSQL -t -e "SHOW FULL PROCESSLIST\G"
-                  echo "===== SHOW ENGINE INNODB STATUS (sección TRANSACTIONS identifica la conexión) ====="; $MYSQL -e "SHOW ENGINE INNODB STATUS\G"
-                  echo "===== INNODB_TRX ====="; $MYSQL -t -e "SELECT trx_id,trx_state,trx_started,trx_mysql_thread_id AS conn_id,LEFT(trx_query,400) AS query FROM information_schema.INNODB_TRX\G"
-                  echo "===== INNODB_LOCK_WAITS ====="; $MYSQL -t -e "SELECT * FROM information_schema.INNODB_LOCK_WAITS\G"
-                  echo "===== INNODB_LOCKS ====="; $MYSQL -t -e "SELECT * FROM information_schema.INNODB_LOCKS\G"
-                } >> "$DIAG" 2>&1
-              fi
-              sleep 2
-            done
-          ) &
-          SAMPLER=$!
-          trap 'kill $SAMPLER 2>/dev/null || true' EXIT
-          set +e
           bench --site test_facturacion execute facturacion_mexico.tests.ci_pre_tests.run
           bench --site test_facturacion run-tests --app facturacion_mexico --lightmode --failfast
-          RC=$?
-          kill $SAMPLER 2>/dev/null || true
-          echo "::group::==== DIAGNÓSTICO InnoDB capturado (archivo) ===="
-          cat "$DIAG" 2>/dev/null || echo "(sin capturas)"
-          echo "::endgroup::"
-          exit $RC
         env:
           TYPE: server
