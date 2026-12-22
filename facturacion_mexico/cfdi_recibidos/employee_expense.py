@@ -276,7 +276,7 @@ def _write_nocfdi_acceptance(ec, row_name: str, idx, expense_type: str, amount: 
 # --- Asociación CFDI ↔ renglón ----------------------------------------------------------------
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def associate_cfdi_to_line(cfdi_recibido: str, expense_claim: str, expense_claim_detail: str) -> dict:
 	"""Asigna un CFDI a un renglón del Expense Claim y HEREDA las dimensiones (centro de costos,
 	proyecto, departamento) del renglón/encabezado. Reutilizable para asociación manual."""
@@ -303,11 +303,11 @@ def associate_cfdi_to_line(cfdi_recibido: str, expense_claim: str, expense_claim
 	if not cfdi.get("department") and ec.department:
 		cfdi.department = ec.department
 	cfdi.save(ignore_permissions=True)
-	frappe.db.commit()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit - persiste la asignación CFDI↔renglón antes de devolver el estado de conciliación a la UI
 	return {"ok": True, "reconciliation": get_reconciliation_status(expense_claim)}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def detach_cfdi(cfdi_recibido: str) -> dict:
 	"""Quita la asignación de un CFDI a su renglón (vuelve al pool "sin asignar"). No lo saca de la
 	comprobación. Bloquea si ya tiene factura de compra (cancélela primero)."""
@@ -320,7 +320,7 @@ def detach_cfdi(cfdi_recibido: str) -> dict:
 			)
 		)
 	frappe.db.set_value("CFDI Recibido", cfdi_recibido, "fm_expense_claim_detail", None)
-	frappe.db.commit()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit - persiste la desasignación antes de devolver el estado de conciliación a la UI
 	return {"ok": True, "reconciliation": get_reconciliation_status(ec)}
 
 
@@ -345,7 +345,7 @@ def _attach_and_match(ec, cfdi_name: str) -> bool:
 # --- Selección directa de cuenta por concepto -------------------------------------------------
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def set_concepto_account(concepto_name: str, account: str) -> dict:
 	"""Contabilidad asigna DIRECTAMENTE la cuenta de gasto de un concepto (sin depender del ítem).
 	El renglón de la Purchase Invoice se contabiliza a esta cuenta. No altera el CFDI."""
@@ -354,7 +354,7 @@ def set_concepto_account(concepto_name: str, account: str) -> dict:
 	cfdi = frappe.db.get_value("CFDI Recibido", con.parent, ["company", "fm_expense_claim"], as_dict=True)
 	_validate_expense_account(account, cfdi.company)
 	frappe.db.set_value("CFDI Recibido Concepto", concepto_name, "expense_account", account)
-	frappe.db.commit()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit - persiste la cuenta directa del concepto antes de devolver el estado de conciliación
 	return {
 		"ok": True,
 		"reconciliation": get_reconciliation_status(cfdi.fm_expense_claim) if cfdi.fm_expense_claim else None,
@@ -364,7 +364,7 @@ def set_concepto_account(concepto_name: str, account: str) -> dict:
 # --- Autorización de gastos sin CFDI y diferencias --------------------------------------------
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def accept_expense_without_cfdi(expense_claim: str, expense_claim_detail: str, account: str) -> dict:
 	"""Contabilidad AUTORIZA un gasto sin CFDI y le asigna el tratamiento contable (cuenta no
 	deducible). Se registra como Comment nativo atribuible. Solo roles de Contabilidad."""
@@ -381,11 +381,11 @@ def accept_expense_without_cfdi(expense_claim: str, expense_claim_detail: str, a
 		)
 	_validate_expense_account(account, ec.company)
 	_write_nocfdi_acceptance(ec, line.name, line.idx, line.expense_type, line.sanctioned_amount, account)
-	frappe.db.commit()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit - persiste la autorización de gasto sin CFDI antes de devolver el estado de conciliación
 	return {"ok": True, "reconciliation": get_reconciliation_status(expense_claim)}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def resolver_diferencia_sin_cfdi(expense_claim: str, expense_claim_detail: str, account: str) -> dict:
 	"""DIVISIÓN ASISTIDA del renglón (mecanismo nativo): cuando el CFDI ampara menos que el gasto
 	autorizado, reduce el renglón al importe del CFDI (la PI = CFDI exacto) y agrega un renglón nuevo
@@ -429,7 +429,7 @@ def resolver_diferencia_sin_cfdi(expense_claim: str, expense_claim_detail: str, 
 	)
 	ec.save(ignore_permissions=True)
 	_write_nocfdi_acceptance(ec, nuevo.name, nuevo.idx, nuevo.expense_type, diferencia, account)
-	frappe.db.commit()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit - persiste la división del renglón y su autorización antes de devolver el estado de conciliación
 	return {"ok": True, "reconciliation": get_reconciliation_status(expense_claim)}
 
 
@@ -623,7 +623,7 @@ def get_cfdi_fiscal_detail(cfdi_recibido: str) -> dict:
 # --- Generación (borrador) y contabilización (autorización conjunta) --------------------------
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def generate_purchase_invoices_draft(expense_claim: str) -> dict:
 	"""Genera las Purchase Invoice en BORRADOR (sin contabilizar) de los CFDI asignados que aún no
 	tengan factura. Cada PI corresponde exactamente a su CFDI. Reutiliza el builder validado."""
@@ -646,11 +646,11 @@ def generate_purchase_invoices_draft(expense_claim: str) -> dict:
 				"docstatus": frappe.db.get_value("Purchase Invoice", pi, "docstatus"),
 			}
 		)
-	frappe.db.commit()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit - persiste las PI en borrador generadas para conservar el avance del lote
 	return {"generated": generated, "reconciliation": get_reconciliation_status(expense_claim)}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def post_purchase_invoices(expense_claim: str) -> dict:
 	"""Autoriza y CONTABILIZA (Submit) en bloque todas las Purchase Invoice en borrador de la
 	comprobación, sin abrir cada una. Las PI quedan Is Paid contra la cuenta de control."""
@@ -665,7 +665,7 @@ def post_purchase_invoices(expense_claim: str) -> dict:
 		if pidoc.docstatus == 0:
 			pidoc.submit()
 		posted.append({"purchase_invoice": pidoc.name, "docstatus": pidoc.docstatus})
-	frappe.db.commit()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit - persiste las PI contabilizadas para conservar el avance del lote
 	return {"posted": posted, "reconciliation": get_reconciliation_status(expense_claim)}
 
 
@@ -715,8 +715,8 @@ def _read_file_bytes(file_url: str) -> bytes:
 	return content.encode("utf-8") if isinstance(content, str) else content
 
 
-@frappe.whitelist()
-def ingest_xml_batch(expense_claim: str, file_urls) -> dict:
+@frappe.whitelist(methods=["POST"])
+def ingest_xml_batch(expense_claim: str, file_urls: str | list) -> dict:
 	"""Ingiere una lista de XML (por file_url de adjuntos existentes) a CFDI Recibido (reusa el servicio
 	nativo), los incorpora al pool de la comprobación y, como ayuda, los asigna por importe. NO vuelve
 	a adjuntar nada. Un archivo inválido no aborta el lote."""
@@ -746,7 +746,7 @@ def ingest_xml_batch(expense_claim: str, file_urls) -> dict:
 				"asignado": asignado,
 			}
 		)
-	frappe.db.commit()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit - persiste los CFDI ya ingeridos para no perderlos si el request falla después
 	return {"ingested": ingested, "reconciliation": get_reconciliation_status(expense_claim)}
 
 
