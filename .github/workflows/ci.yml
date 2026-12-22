@@ -143,7 +143,35 @@ jobs:
       - name: Run Tests
         working-directory: /home/runner/frappe-bench
         run: |
+          # --- DIAGNÓSTICO TEMPORAL de bloqueos InnoDB (solo lectura) ---
+          # Muestrea cada 3s; cuando haya una transacción en LOCK WAIT (antes de los 50s de
+          # innodb_lock_wait_timeout) vuelca las vistas de bloqueo para identificar quién retiene y
+          # quién espera. No modifica parámetros ni datos. Se termina solo al finalizar las pruebas.
+          MYSQL="mariadb --host 127.0.0.1 --port 3306 -u root -proot"
+          (
+            while true; do
+              W=$($MYSQL -N -e "SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_state='LOCK WAIT'" 2>/dev/null || echo 0)
+              if [ "${W:-0}" -gt 0 ]; then
+                echo "::group::INNODB LOCK WAIT detectado $(date -u +%H:%M:%S)"
+                echo "===== INNODB_TRX ====="; $MYSQL -t -e "SELECT trx_id,trx_state,trx_started,trx_requested_lock_id,trx_mysql_thread_id AS conn_id,LEFT(trx_query,300) AS query FROM information_schema.INNODB_TRX\G" 2>&1
+                echo "===== INNODB_LOCK_WAITS ====="; $MYSQL -t -e "SELECT * FROM information_schema.INNODB_LOCK_WAITS\G" 2>&1
+                echo "===== INNODB_LOCKS ====="; $MYSQL -t -e "SELECT * FROM information_schema.INNODB_LOCKS\G" 2>&1
+                echo "===== performance_schema.data_lock_waits ====="; $MYSQL -t -e "SELECT * FROM performance_schema.data_lock_waits\G" 2>&1
+                echo "===== performance_schema.data_locks ====="; $MYSQL -t -e "SELECT ENGINE,OBJECT_NAME,INDEX_NAME,LOCK_TYPE,LOCK_MODE,LOCK_STATUS,LOCK_DATA,THREAD_ID FROM performance_schema.data_locks\G" 2>&1
+                echo "===== SHOW FULL PROCESSLIST ====="; $MYSQL -t -e "SHOW FULL PROCESSLIST\G" 2>&1
+                echo "===== SHOW ENGINE INNODB STATUS ====="; $MYSQL -e "SHOW ENGINE INNODB STATUS\G" 2>&1
+                echo "::endgroup::"
+              fi
+              sleep 3
+            done
+          ) &
+          SAMPLER=$!
+          trap 'kill $SAMPLER 2>/dev/null || true' EXIT
+          set +e
           bench --site test_facturacion execute facturacion_mexico.tests.ci_pre_tests.run
           bench --site test_facturacion run-tests --app facturacion_mexico --lightmode --failfast
+          RC=$?
+          kill $SAMPLER 2>/dev/null || true
+          exit $RC
         env:
           TYPE: server
