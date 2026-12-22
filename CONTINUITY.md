@@ -69,6 +69,13 @@ resolvedor de ítems 21/21; ruff/prettier OK. Ciclo contable real validado por e
 - #254 — el resolvedor aprende de las cuentas seleccionadas manualmente.
 - (#255 cerrado `not planned`.)
 
+### CI — investigación en curso (2026-12-22)
+El job `Server` presenta un retraso de ~50 s por prueba (transversal a varios subsistemas), independiente
+de MariaDB (verificado con `mariadb:11.8` nativo + contenedor healthy). Para obtener el resumen de errores
+y tracebacks se dispara una corrida con la suite completa. Correcciones de CI ya integradas en la rama:
+payments `version-16`, Semgrep (nosemgrep/type-hint/methods=POST) y MariaDB como servicio 11.8 con
+`mariadb-admin ping`. Causa del ~50 s: pendiente de determinar con el traceback.
+
 ---
 
 ## No commitear
