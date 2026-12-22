@@ -24,9 +24,14 @@ jobs:
 
     services:
       mariadb:
-        # 11.8 (>=11.4) habilita TLS por defecto: el `mariadb-client` 11.x del runner exige TLS y
-        # mariadb:10.6 no lo ofrece -> "SSL is required, but the server does not support it" en Setup Bench.
-        image: mariadb:11.8
+        # Alineado con producción v16 (MariaDB 10.11.x, have_ssl DISABLED). El `mariadb-client` 11.x del
+        # runner exige TLS y 10.11 no lo ofrece -> "SSL is required, but the server does not support it";
+        # se resuelve con `--skip-ssl` en los comandos `mariadb` del paso Setup Bench (verificado con
+        # cliente 11.x contra servidor 10.11). bench/frappe conecta por pymysql sin TLS (igual que prod).
+        # PENDIENTE INDEPENDIENTE: MariaDB 11.8 expone un fallo de concurrencia (error 1020 en
+        # SELECT ... FOR UPDATE bajo REPEATABLE-READ) ausente en 10.11; requerirá un reintento acotado en
+        # get_or_create_active_ffm antes de volver a 11.x en CI. No afecta a producción (10.11).
+        image: mariadb:10.11
         env:
           MYSQL_ROOT_PASSWORD: root
           MYSQL_DATABASE: test_frappe
@@ -91,9 +96,9 @@ jobs:
             --python "$(which python)" \
             --frappe-branch version-16 \
             ~/frappe-bench
-          mariadb --host 127.0.0.1 --port 3306 -u root -proot \
+          mariadb --skip-ssl --host 127.0.0.1 --port 3306 -u root -proot \
             -e "SET GLOBAL character_set_server = 'utf8mb4'"
-          mariadb --host 127.0.0.1 --port 3306 -u root -proot \
+          mariadb --skip-ssl --host 127.0.0.1 --port 3306 -u root -proot \
             -e "SET GLOBAL collation_server = 'utf8mb4_unicode_ci'"
 
       - name: Install Apps

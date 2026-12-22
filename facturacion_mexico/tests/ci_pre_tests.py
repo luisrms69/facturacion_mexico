@@ -132,6 +132,20 @@ def run():
 				}
 			).insert(ignore_permissions=True)
 
+	# --- 7b) Address Template por defecto (nativo) ---
+	#     erpnext lo crea en el Setup Wizard (install_fixtures); un site de CI sin wizard no lo tiene,
+	#     y al insertar un Address (p. ej. test_venta_mostrador_address_display) falla con
+	#     "No default Address Template found". Se crea por el mecanismo documental nativo: insertar
+	#     un Address Template con un país válido; frappe rellena `template` e `is_default` en validate().
+	if not frappe.db.exists("Address Template", {"is_default": 1}):
+		country = (
+			"Mexico" if frappe.db.exists("Country", "Mexico") else frappe.db.get_value("Country", {}, "name")
+		)
+		if country:
+			frappe.get_doc({"doctype": "Address Template", "country": country}).insert(
+				ignore_permissions=True
+			)
+
 	# --- 8) Addenda Types que reclaman tus pruebas (Link a "Addenda Type") ---
 	try:
 		for add_type in ("TEST_AUTOMOTIVE", "TEST_RETAIL", "TEST_GENERIC"):
