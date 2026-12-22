@@ -33,7 +33,22 @@ def _ensure_item_group() -> str:
 	return _IG_NAME
 
 
+def _ensure_uom_enabled(stock_uom: str) -> None:
+	"""El fixture necesita crear un Item con `stock_uom` (incluso UOM no-SAT como "Nos", usada
+	a propósito para verificar el rechazo). ERPNext bloquea Items con UOM deshabilitada y la
+	política enforce_sat_uom deja las no-SAT deshabilitadas; aquí solo habilitamos la UOM para
+	poder construir el dato de prueba — no se altera la política fiscal."""
+	if not frappe.db.exists("UOM", stock_uom):
+		frappe.get_doc({"doctype": "UOM", "uom_name": stock_uom, "name": stock_uom}).insert(
+			ignore_permissions=True
+		)
+	if not frappe.db.get_value("UOM", stock_uom, "enabled"):
+		frappe.db.set_value("UOM", stock_uom, "enabled", 1, update_modified=False)
+		frappe.db.commit()
+
+
 def _create_item(item_code: str, stock_uom: str) -> str:
+	_ensure_uom_enabled(stock_uom)
 	if frappe.db.exists("Item", item_code):
 		frappe.db.set_value("Item", item_code, "stock_uom", stock_uom)
 		frappe.db.commit()

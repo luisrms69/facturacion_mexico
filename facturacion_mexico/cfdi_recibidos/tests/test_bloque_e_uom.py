@@ -52,6 +52,11 @@ class TestUOMPolicy(unittest.TestCase):
 
 class TestEnforceSatUom(unittest.TestCase):
 	def setUp(self):
+		# Snapshot del estado `enabled` de TODAS las UOM: los tests de esta clase ejecutan
+		# enforce_sat_uom_policy (con commit), que deshabilita globalmente las UOM no-SAT
+		# (p. ej. "Nos", "H87" pelado). Se restaura en tearDown para no contaminar el estado de
+		# UOM de las pruebas posteriores (causa raíz de la recurrencia de "UOM is disabled").
+		self._uom_snapshot = {u.name: u.enabled for u in frappe.get_all("UOM", fields=["name", "enabled"])}
 		if not frappe.db.exists("UOM", _TEST_UOM):
 			doc = frappe.get_doc({"doctype": "UOM", "uom_name": _TEST_UOM, "enabled": 1})
 			doc.insert(ignore_permissions=True)
@@ -60,6 +65,15 @@ class TestEnforceSatUom(unittest.TestCase):
 	def tearDown(self):
 		if frappe.db.exists("UOM", _TEST_UOM):
 			frappe.db.delete("UOM", {"name": _TEST_UOM})
+			frappe.db.commit()
+		# Restaurar el estado `enabled` previo de cada UOM que enforce_sat_uom_policy haya cambiado.
+		changed = False
+		for u in frappe.get_all("UOM", fields=["name", "enabled"]):
+			prev = self._uom_snapshot.get(u.name)
+			if prev is not None and int(prev) != int(u.enabled):
+				frappe.db.set_value("UOM", u.name, "enabled", int(prev), update_modified=False)
+				changed = True
+		if changed:
 			frappe.db.commit()
 
 	def test_enforce_deshabilita_no_sat(self):
