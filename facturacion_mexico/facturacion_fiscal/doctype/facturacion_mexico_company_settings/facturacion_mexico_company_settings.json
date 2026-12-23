@@ -38,7 +38,9 @@
   "pdf_incluir_remarks",
   "column_break_pdf",
   "pdf_nota_pue",
-  "pdf_nota_ppd"
+  "pdf_nota_ppd",
+  "section_gastos_empleados",
+  "fm_cuenta_control_empleados"
  ],
  "fields": [
   {
@@ -254,6 +256,18 @@
    "fieldname": "pdf_nota_ppd",
    "fieldtype": "Small Text",
    "label": "Leyenda PPD"
+  },
+  {
+   "fieldname": "section_gastos_empleados",
+   "fieldtype": "Section Break",
+   "label": "Comprobación de Gastos (compras pagadas por empleados)"
+  },
+  {
+   "description": "Cuenta de CONTROL (pasivo circulante, NO Efectivo/Banco) donde la Purchase Invoice con 'Is Paid' acredita el importe de compras pagadas por el empleado y el Expense Claim debita al contabilizar; netea a cero. Es DISTINTA del pasivo con el empleado (nativo company.default_expense_claim_payable_account). Si falta, se bloquea el procesamiento fiscal de la comprobación.",
+   "fieldname": "fm_cuenta_control_empleados",
+   "fieldtype": "Link",
+   "label": "Cuenta de Control de Gastos Pagados por Empleados",
+   "options": "Account"
   }
  ],
  "links": [],

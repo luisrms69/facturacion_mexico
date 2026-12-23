@@ -221,9 +221,10 @@ class TestPayloadMoneda(FrappeTestCase):
 			).insert(ignore_permissions=True)
 		self.sat_name = frappe.db.get_value("SAT Producto Servicio", {"codigo": self.clave_sat}, "name")
 
-		# UOM con clave SAT válida (c_ClaveUnidad H87 = Pieza), exigida por el builder del CFDI.
-		if not frappe.db.exists("UOM", "H87"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "H87"}).insert(ignore_permissions=True)
+		# UOM SAT canónica "H87 - Pieza" (c_ClaveUnidad H87 = Pieza). Al ser UOM SAT, la política
+		# enforce_sat_uom la mantiene habilitada; el "H87" pelado quedaba deshabilitado por la política.
+		if not frappe.db.exists("UOM", "H87 - Pieza"):
+			frappe.get_doc({"doctype": "UOM", "uom_name": "H87 - Pieza"}).insert(ignore_permissions=True)
 
 		self.item = f"FM-CUR-{self.h}"
 		if not frappe.db.exists("Item", self.item):
@@ -236,7 +237,7 @@ class TestPayloadMoneda(FrappeTestCase):
 					"item_code": self.item,
 					"item_name": self.item,
 					"item_group": ig,
-					"stock_uom": "H87",
+					"stock_uom": "H87 - Pieza",
 					"is_stock_item": 0,
 					"is_sales_item": 1,
 					"fm_producto_servicio_sat": self.sat_name,

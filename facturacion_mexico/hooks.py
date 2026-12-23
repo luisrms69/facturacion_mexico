@@ -55,6 +55,7 @@ doctype_js = {
 	],
 	"Customer": ["public/js/customer.js"],
 	"Payment Entry": ["public/js/payment_entry.js"],
+	"Expense Claim": ["public/js/expense_claim_fiscal.js"],
 	"Complemento Pago MX": ["complementos_pago/doctype/complemento_pago_mx/complemento_pago_mx.js"],
 	"Factura Fiscal Mexico": [
 		"public/js/fm_enums.js",
@@ -383,6 +384,11 @@ doc_events = {
 		"before_save": "facturacion_mexico.validaciones.hooks_handlers.customer_validate.validate_rfc_format",
 		"after_insert": "facturacion_mexico.validaciones.hooks_handlers.customer_validate.schedule_rfc_validation",
 	},
+	# Comprobación de gastos MX (Alt A): candado fiscal + redirección contable a la cuenta de control.
+	# Solo actúa sobre comprobaciones con CFDI vinculados; no afecta compras ordinarias.
+	"Expense Claim": {
+		"before_submit": "facturacion_mexico.cfdi_recibidos.employee_expense.on_expense_claim_before_submit",
+	},
 	# =============================================================================
 	# AUTOMATED TAX SYSTEM - SALES INVOICE AUTOMATION
 	# =============================================================================
@@ -411,6 +417,16 @@ doc_events = {
 			# E4 DISABLED: Hook corregía redistribución ERPNext post-submit
 			# "facturacion_mexico.hooks_handlers.sales_invoice_ieps.corregir_ieps_cuota_final",
 		],
+	},
+	# =============================================================================
+	# PURCHASE INVOICE - RECLASIFICACIÓN FISCAL IVA (Is Paid / pago integrado)
+	# =============================================================================
+	# Cuando la factura se contabiliza con Is Paid, el pago al proveedor se reconoce dentro de la propia
+	# factura y el IVA pasa a acreditable. Reutiliza el MISMO Mapeo Reclasificacion Fiscal Payment Entry
+	# (tipo "Pago", 119->118) que usa el Payment Entry. Aplica a cualquier origen (ordinaria o Expense
+	# Claim); las facturas no pagadas se reclasifican al liquidarse por Payment Entry (sin cambios).
+	"Purchase Invoice": {
+		"validate": "facturacion_mexico.facturacion_fiscal.services.payment_entry_reclasificacion.reclasificar_iva_purchase_invoice_is_paid",
 	},
 	# =============================================================================
 	# MULTI-SUCURSAL - CONFIGURACIÓN FISCAL

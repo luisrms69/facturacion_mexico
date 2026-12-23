@@ -15,9 +15,13 @@ class TestIntegration(unittest.TestCase):
 
 	@classmethod
 	def setUpClass(cls):
-		"""Setup inicial para tests de integración"""
-		frappe.init("facturacion.dev")
-		frappe.connect()
+		"""Setup inicial para tests de integración.
+
+		Usa exclusivamente la conexión al site de pruebas que provee el runner. NO re-inicializar
+		ni reconectar frappe a otro site: hacerlo deja huérfana la conexión del runner con su
+		transacción abierta y provoca contención de locks (error 1205) en el resto de la suite.
+		"""
+		super().setUpClass()
 
 	@unittest.skip("Saltado en CI por ahora")
 	def test_pac_response_writer_integration(self):

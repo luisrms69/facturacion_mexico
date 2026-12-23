@@ -76,7 +76,19 @@ class TestRefacturarWorkflow(FrappeTestCase):
 			item.fm_producto_servicio_sat = TEST_SAT_CODE
 			item.insert(ignore_permissions=True)
 		else:
-			frappe.db.set_value("Item", TEST_ITEM_CODE, "fm_producto_servicio_sat", TEST_SAT_CODE)
+			# En un sitio nuevo (como el de CI) el Item nace con "H87 - Pieza". En sitios persistentes
+			# puede arrastrar de corridas previas conversiones UOM no-SAT (p. ej. "Nos") y/o Item Price
+			# con esa UOM; la política enforce_sat_uom las deja deshabilitadas y ERPNext valida TODAS las
+			# UOM del Item al emitir la SI → falla. Normalizamos el dato de prueba a la UOM SAT canónica
+			# (no-op en un Item ya limpio); no se altera la política fiscal.
+			frappe.db.delete("Item Price", {"item_code": TEST_ITEM_CODE})
+			item = frappe.get_doc("Item", TEST_ITEM_CODE)
+			item.stock_uom = "H87 - Pieza"
+			item.fm_producto_servicio_sat = TEST_SAT_CODE
+			item.uoms = []
+			item.append("uoms", {"uom": "H87 - Pieza", "conversion_factor": 1})
+			item.save(ignore_permissions=True)
+			frappe.db.commit()
 
 		# --- Customer Group + Territory (prerequisitos de Customer) ---
 		if not frappe.db.exists("Customer Group", "All Customer Groups"):
