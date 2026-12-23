@@ -25,9 +25,11 @@ jobs:
     services:
       mariadb:
         # Alineado con producción v16 (MariaDB 10.11.x, have_ssl DISABLED). El `mariadb-client` 11.x del
-        # runner exige TLS y 10.11 no lo ofrece -> "SSL is required, but the server does not support it";
-        # se resuelve con `--skip-ssl` en los comandos `mariadb` del paso Setup Bench (verificado con
-        # cliente 11.x contra servidor 10.11). bench/frappe conecta por pymysql sin TLS (igual que prod).
+        # runner exige TLS y 10.11 no lo ofrece -> "SSL is required, but the server does not support it".
+        # frappe invoca el cliente `mariadb` internamente (bench new-site -> import_db_from_sql, sin
+        # --no-defaults), por lo que se desactiva TLS del cliente de forma global vía ~/.my.cnf
+        # ([client] skip-ssl) en el paso "Disable client TLS requirement" (verificado: cliente 11.x ->
+        # servidor 10.11). bench/frappe también conecta por pymysql sin TLS (igual que prod).
         # PENDIENTE INDEPENDIENTE: MariaDB 11.8 expone un fallo de concurrencia (error 1020 en
         # SELECT ... FOR UPDATE bajo REPEATABLE-READ) ausente en 10.11; requerirá un reintento acotado en
         # get_or_create_active_ffm antes de volver a 11.x en CI. No afecta a producción (10.11).
@@ -89,6 +91,13 @@ jobs:
       - name: Install MariaDB Client
         run: sudo apt-get update && sudo apt-get install -y mariadb-client
 
+      - name: Disable client TLS requirement (servidor MariaDB 10.11 sin TLS)
+        # El cliente mariadb 11.x del runner exige TLS; el servidor 10.11 (= prod) no lo ofrece.
+        # frappe invoca el cliente `mariadb` internamente (bench new-site -> import_db_from_sql) SIN
+        # --skip-ssl ni --no-defaults; un ~/.my.cnf [client] skip-ssl cubre TODAS las invocaciones del
+        # cliente (frappe + comandos explícitos). Verificado: cliente 11.x -> servidor 10.11.
+        run: printf '[client]\nskip-ssl\n' > ~/.my.cnf
+
       - name: Setup Bench
         run: |
           pip install frappe-bench
@@ -96,9 +105,9 @@ jobs:
             --python "$(which python)" \
             --frappe-branch version-16 \
             ~/frappe-bench
-          mariadb --skip-ssl --host 127.0.0.1 --port 3306 -u root -proot \
+          mariadb --host 127.0.0.1 --port 3306 -u root -proot \
             -e "SET GLOBAL character_set_server = 'utf8mb4'"
-          mariadb --skip-ssl --host 127.0.0.1 --port 3306 -u root -proot \
+          mariadb --host 127.0.0.1 --port 3306 -u root -proot \
             -e "SET GLOBAL collation_server = 'utf8mb4_unicode_ci'"
 
       - name: Install Apps
