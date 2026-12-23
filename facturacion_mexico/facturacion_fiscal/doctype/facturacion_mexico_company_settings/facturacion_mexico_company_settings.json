@@ -301,6 +301,10 @@
   {
    "read": 1,
    "role": "Facturacion Mexico Manager"
+  },
+  {
+   "read": 1,
+   "role": "Facturacion Mexico User"
   }
  ],
  "sort_field": "modified",

@@ -316,6 +316,15 @@ fixtures = [
 			],
 		],
 	},
+	# Read-only de Facturacion Mexico User sobre settings/catalogos nativos (Selling Settings, Branch).
+	# Custom DocPerm (no DocPerm): sobre DocTypes nativos sobrevive al reload_doc en upgrades de ERPNext.
+	{
+		"dt": "Custom DocPerm",
+		"filters": [
+			["parent", "in", ["Selling Settings", "Branch"]],
+			["role", "=", "Facturacion Mexico User"],
+		],
+	},
 ]
 
 # Uninstallation
