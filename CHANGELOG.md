@@ -6,6 +6,16 @@ El formato está basado en [Keep a Changelog](https://keepachangelog.com/es/), y
 
 ## [Unreleased]
 
+### Added
+- **Permisos de lectura para `Facturacion Mexico User`.** El rol obtiene `read` sobre:
+  - `Facturacion Mexico Company Settings` (DocType propio): agregado al bloque `permissions` del DocType.
+    Verificado que **no** expone credenciales del PAC: `api_key`/`test_api_key` son campos `Password`
+    (valor cifrado en `__Auth`; la lectura solo devuelve el dummy `*****`; el valor real exige
+    `get_password()` server-side, independiente de este permiso).
+  - `Selling Settings` y `Branch` (DocTypes nativos ERPNext): vía **Custom DocPerm** (`read=1`, resto en
+    `0`) en `fixtures/custom_docperm.json`, declarado en `hooks.py`. Se usa Custom DocPerm (no DocPerm)
+    para que el permiso sobreviva al `reload_doc` de ERPNext en upgrades.
+
 ### Changed
 - **Migración E4: IEPS Cuotas a charge_type="On Item Quantity"** - Eliminación dependencia hooks legacy
   - Mapeo charge_type actualizado: "cantidad" → "On Item Quantity" (antes "Actual")
