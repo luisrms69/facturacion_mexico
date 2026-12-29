@@ -939,6 +939,39 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#construccion-del-payment-entry-y-el-complemento" class="md-nav__link">
+    <span class="md-ellipsis">
+      Construcción del Payment Entry y el Complemento
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Construcción del Payment Entry y el Complemento">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#ruta-de-reutilizacion-emitido-con-un-solo-nodo-pago-caso-mayoritario" class="md-nav__link">
+    <span class="md-ellipsis">
+      Ruta de reutilización — EMITIDO con un solo nodo Pago (caso mayoritario)
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ruta-manual-recibido-o-multi-pago" class="md-nav__link">
+    <span class="md-ellipsis">
+      Ruta manual — RECIBIDO o multi-Pago
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#modelo-canonico-multi-pago" class="md-nav__link">
     <span class="md-ellipsis">
       Modelo canónico multi-Pago
@@ -1044,6 +1077,15 @@
   <a href="#ejecucion" class="md-nav__link">
     <span class="md-ellipsis">
       Ejecución
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reclasificacion-de-iva-caracteristica-de-redondeo-conocida" class="md-nav__link">
+    <span class="md-ellipsis">
+      Reclasificación de IVA — característica de redondeo (conocida)
     </span>
   </a>
   
@@ -2310,6 +2352,39 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#construccion-del-payment-entry-y-el-complemento" class="md-nav__link">
+    <span class="md-ellipsis">
+      Construcción del Payment Entry y el Complemento
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Construcción del Payment Entry y el Complemento">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#ruta-de-reutilizacion-emitido-con-un-solo-nodo-pago-caso-mayoritario" class="md-nav__link">
+    <span class="md-ellipsis">
+      Ruta de reutilización — EMITIDO con un solo nodo Pago (caso mayoritario)
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ruta-manual-recibido-o-multi-pago" class="md-nav__link">
+    <span class="md-ellipsis">
+      Ruta manual — RECIBIDO o multi-Pago
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#modelo-canonico-multi-pago" class="md-nav__link">
     <span class="md-ellipsis">
       Modelo canónico multi-Pago
@@ -2421,6 +2496,15 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#reclasificacion-de-iva-caracteristica-de-redondeo-conocida" class="md-nav__link">
+    <span class="md-ellipsis">
+      Reclasificación de IVA — característica de redondeo (conocida)
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#estado-de-validacion" class="md-nav__link">
     <span class="md-ellipsis">
       Estado de validación
@@ -2462,6 +2546,34 @@
 <li><strong>RECIBIDO</strong> (<code>receptor == Company</code>): contraparte = <strong>Supplier</strong> (emisor) → Payment Entry <strong>Pay</strong> →
   referencias a <strong>Purchase Invoice</strong> (por <code>fm_cfdi_uuid</code>).</li>
 </ul>
+<h2 id="construccion-del-payment-entry-y-el-complemento">Construcción del Payment Entry y el Complemento<a class="headerlink" href="#construccion-del-payment-entry-y-el-complemento" title="Permanent link">&para;</a></h2>
+<p>Dos rutas según la forma del REP (se elige en <code>_process_file</code>):</p>
+<h3 id="ruta-de-reutilizacion-emitido-con-un-solo-nodo-pago-caso-mayoritario">Ruta de reutilización — EMITIDO con <strong>un solo</strong> nodo Pago (caso mayoritario)<a class="headerlink" href="#ruta-de-reutilizacion-emitido-con-un-solo-nodo-pago-caso-mayoritario" title="Permanent link">&para;</a></h3>
+<p>Reutiliza el flujo <strong>productivo</strong>, sin reimplementar asignación ni lógica fiscal:</p>
+<ol>
+<li><strong>Payment Entry nativo</strong> (<code>_crear_pe_nativo</code>): <code>erpnext…payment_entry.get_payment_entry()</code> siembra el
+   PE (party, CxC, tasas); se reconstruyen las <strong>references</strong> desde el REP (factura + <code>ImpPagado</code>), se
+   fija <code>paid_to</code> del manifest, <code>posting_date</code>/hora y <code>reference_no</code> del XML, y <code>mode_of_payment</code> derivado
+   de <code>FormaDePagoP</code> (<code>_mop_por_forma_pago</code>, nombre <code>NN …</code>, insumo del generador). El <code>submit()</code> dispara
+   los <strong>hooks fiscales existentes</strong> (p. ej. <code>cargar_impuestos_en_payment_entry</code>, reclasificación IVA PPD):
+   el importador <strong>no</strong> calcula impuestos.</li>
+<li><strong>Complemento por el generador productivo</strong> (<code>crear_complemento_pago_desde_pe</code>): produce
+   <code>documentos_relacionados</code> y <code>detalles_impuestos</code> con la lógica fiscal ya existente.</li>
+<li><strong>Capa histórica</strong> (<code>_generar_y_finalizar_historico</code>): fija la identidad del CFDI externo
+   (<code>folio_fiscal</code>/<code>uuid_sat</code>/<code>id_documento</code> = UUID, <code>fecha_timbrado</code>, <code>no_certificado_sat</code>,
+   <code>status=Timbrado</code>, <code>estatus_sat=Vigente</code>, <code>fm_creation_source</code> vacío), <strong>conserva fecha y hora
+   originales del XML</strong>, y aplica el <strong>XML como fuente de verdad</strong>: concilia <code>num_parcialidad</code>/saldos por
+   <code>DoctoRelacionado</code> y el <strong>total de traslados</strong> contra el REP; adjunta el XML original y hace <code>submit()</code>
+   <strong>sin PAC</strong>.</li>
+</ol>
+<h3 id="ruta-manual-recibido-o-multi-pago">Ruta manual — RECIBIDO o <strong>multi-Pago</strong><a class="headerlink" href="#ruta-manual-recibido-o-multi-pago" title="Permanent link">&para;</a></h3>
+<p><code>_crear_payment_entry</code> + <code>_crear_complemento</code> (modelo canónico N Pagos descrito abajo). Es la ruta
+histórica original, intacta.</p>
+<blockquote>
+<p><strong>Normalización de fechas:</strong> las fechas del XML (ISO con <code>T</code>) se convierten con <code>get_datetime()</code> antes
+de asignarse a los campos Datetime del Complemento (evita el <code>TypeError</code> en <code>validate_fecha_pago</code> y
+conserva fecha <strong>y</strong> hora originales).</p>
+</blockquote>
 <h2 id="modelo-canonico-multi-pago">Modelo canónico multi-Pago<a class="headerlink" href="#modelo-canonico-multi-pago" title="Permanent link">&para;</a></h2>
 <p>Un CFDI REP =
 - <strong>un solo <code>Complemento Pago MX</code></strong> (un solo <code>folio_fiscal</code>/UUID),
@@ -2540,11 +2652,23 @@ Entry" (payment_entry legacy) solo aparece con ≤1 Pago; con multi-Pago cada PE
 <div class="highlight"><pre><span></span><code>bench<span class="w"> </span>--site<span class="w"> </span>&lt;site&gt;<span class="w"> </span>execute<span class="w"> </span>facturacion_mexico.cfdi_historico_rep.importer.run<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--kwargs<span class="w"> </span><span class="s2">"{'source_dir': '&lt;ruta&gt;', 'manifest': '&lt;manifest.json&gt;', 'dry_run': 1}"</span>
 </code></pre></div>
+<h2 id="reclasificacion-de-iva-caracteristica-de-redondeo-conocida">Reclasificación de IVA — característica de redondeo (conocida)<a class="headerlink" href="#reclasificacion-de-iva-caracteristica-de-redondeo-conocida" title="Permanent link">&para;</a></h2>
+<p>En la ruta de reutilización, la reclasificación IVA PPD (209→208) la calcula el <strong>hook productivo</strong>
+(<code>cargar_impuestos_en_payment_entry</code>) con filas <code>On Paid Amount</code> cuyo <code>rate</code> se redondea a 6 decimales.
+En pagos grandes multi-factura, o cuando el propio CFDI redondeó distinto al proporcional de ERPNext, el
+importe reclasificado en el <strong>GL</strong> puede diferir <strong>≤ un par de centavos</strong> del <code>TrasladosP</code> del XML. El
+<strong>complemento fiscal</strong> (<code>detalles_impuestos</code>) sí refleja el importe del XML; el desfase vive solo en el
+<em>split</em> interno 208/209 del GL y es idéntico a cualquier cobro desde la UI (no lo introduce el importador).
+No se corrige en el importador para <strong>no</strong> alterar el mecanismo productivo de reclasificación; las
+diferencias se documentan para tratamiento de Finanzas.</p>
 <h2 id="estado-de-validacion">Estado de validación<a class="headerlink" href="#estado-de-validacion" title="Permanent link">&para;</a></h2>
 <p>Cubierto por <strong>tests unitarios</strong> (parser REP 2.0, reconciliación fuerte, EMITIDO/RECIBIDO, multi-Pago
-→ N PE + 1 Complemento, monedas cruzadas, rollback total, cancelado multi-Pago, idempotencia). La
-construcción cross-currency del Payment Entry usa tasas derivadas y ERPNext como árbitro final; <strong>no</strong>
-está validada end-to-end con datos reales todavía.</p>
+→ N PE + 1 Complemento, monedas cruzadas, rollback total, cancelado multi-Pago, idempotencia, dispatch de
+la ruta de reutilización, <code>_mop_por_forma_pago</code>, normalización de fecha) y por una <strong>prueba de integración
+CI con datos sintéticos</strong> que crea documentos reales (SI PPD/IVA + FFM → PE nativo con reclasificación →
+Complemento histórico) y verifica importes/saldos/impuestos contra el XML. La ruta de reutilización fue
+además <strong>validada con datos reales</strong> (carga de un lote emitido en un site de prueba: PE nativo, saldos y
+GL balanceado, complementos exactos contra los XML).</p>
 
 
 
