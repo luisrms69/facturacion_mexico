@@ -44,7 +44,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 import frappe
 from frappe import _
-from frappe.utils import flt, getdate
+from frappe.utils import flt, get_datetime, getdate
 from frappe.utils.file_manager import save_file
 
 from facturacion_mexico.cfdi_historico_rep.rep_parser import parse_rep
@@ -385,7 +385,8 @@ def _crear_complemento(cfg, parsed, pagos_data, estatus, direction, raw):
 	comp.uuid_sat = parsed["uuid"]
 	comp.folio_fiscal = parsed["uuid"]  # ancla de idempotencia (unique)
 	comp.id_documento = parsed["uuid"]
-	comp.fecha_timbrado = parsed.get("fecha_timbrado") or None
+	# Normalizar fechas del XML (ISO con 'T') a datetime para campos Datetime del DocType.
+	comp.fecha_timbrado = get_datetime(parsed["fecha_timbrado"]) if parsed.get("fecha_timbrado") else None
 	comp.no_certificado_sat = parsed.get("no_certificado_sat") or None
 	comp.version = "2.0"
 	comp.version_cfdi = "4.0"
@@ -396,7 +397,7 @@ def _crear_complemento(cfg, parsed, pagos_data, estatus, direction, raw):
 	pagos_data = sorted(pagos_data, key=lambda x: x["pago_idx"])
 	# --- Escalares legacy = espejo del PRIMER Pago (compat; canónico = tabla `pagos`) ---
 	p0 = pagos_data[0]["pago"]
-	comp.fecha_pago = p0["fecha_pago"]
+	comp.fecha_pago = get_datetime(p0["fecha_pago"]) if p0.get("fecha_pago") else None
 	comp.forma_pago_p = p0["forma_pago"]
 	comp.moneda_p = p0.get("moneda_p") or "MXN"
 	comp.monto_p = flt(p0["monto"])
@@ -414,7 +415,7 @@ def _crear_complemento(cfg, parsed, pagos_data, estatus, direction, raw):
 			"pagos",
 			{
 				"pago_idx": idx,
-				"fecha_pago": pago["fecha_pago"],
+				"fecha_pago": get_datetime(pago["fecha_pago"]) if pago.get("fecha_pago") else None,
 				"forma_pago_p": pago["forma_pago"],
 				"moneda_p": moneda_p,
 				"tipo_cambio_p": flt(pago.get("tipo_cambio_p")) or 1.0,
@@ -471,6 +472,164 @@ def _crear_complemento(cfg, parsed, pagos_data, estatus, direction, raw):
 		dn=comp.name,
 		is_private=True,
 	)
+	comp.submit()  # before_submit: folio único + timbrado info; NO PAC
+	return comp.name
+
+
+# ---------------------------------------------- ruta de REUTILIZACIÓN (EMITIDO, 1 Pago)
+def _mop_por_forma_pago(forma_pago):
+	"""Mode of Payment cuyo nombre empieza con el código SAT 'NN ' (formato del fixture del app).
+
+	El generador productivo deriva la FormaDePagoP del Complemento desde `pe.mode_of_payment`
+	(_resolver_forma_pago_sat). Devuelve el MoP exacto o None (→ el generador falla fail-closed,
+	el savepoint revierte: nunca un complemento con forma de pago inventada).
+	"""
+	code = (forma_pago or "").strip()
+	if not code:
+		return None
+	for name in frappe.get_all("Mode of Payment", filters={"enabled": 1}, pluck="name"):
+		if (name or "").split(" ", 1)[0] == code:
+			return name
+	return None
+
+
+def _crear_pe_nativo(cfg, parsed, pago, ref_map, exch_rate, account):
+	"""Payment Entry Receive por el mecanismo NATIVO de ERPNext (get_payment_entry).
+
+	Incorpora las facturas e importes aplicados del REP y deja que los hooks fiscales de
+	facturacion_mexico (validate: cargar_impuestos_en_payment_entry) calculen/reclasifiquen los
+	impuestos. Cuenta de depósito explícita (`paid_to`) del manifest; FormaDePagoP → Mode of Payment
+	(insumo del generador productivo). No reimplementa asignación ni impuestos.
+	"""
+	from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+	moneda_p = (pago.get("moneda_p") or "MXN").strip()
+	pe = get_payment_entry("Sales Invoice", ref_map[0][0])  # nativo: party, paid_from CxC, exch base
+
+	fecha = pago.get("fecha_pago") or ""
+	pe.posting_date = getdate(fecha)
+	pe.set_posting_time = 1
+	if "T" in fecha:
+		pe.posting_time = fecha[11:19]
+	pe.reference_no = pago.get("num_operacion") or parsed["uuid"][:20]
+	pe.reference_date = pe.posting_date
+	mop = _mop_por_forma_pago(pago.get("forma_pago"))
+	if mop:
+		pe.mode_of_payment = mop
+	if moneda_p != cfg.company_currency:
+		pe.target_exchange_rate = flt(exch_rate) or 1.0
+
+	# References = exactamente las del REP (factura + ImpPagado), reemplazando las autollenadas.
+	pe.set("references", [])
+	for inv_name, imp, _cur in ref_map:
+		pe.append(
+			"references",
+			{"reference_doctype": "Sales Invoice", "reference_name": inv_name, "allocated_amount": flt(imp)},
+		)
+
+	monto = flt(pago["monto"])
+	same_cur = moneda_p == cfg.company_currency
+	base = round(monto * (flt(exch_rate) or 1.0), 2)
+	pe.received_amount = monto
+	pe.paid_amount = monto if same_cur else base
+
+	pe.set_missing_values()
+	pe.paid_to = account  # explícito del manifest: override de cualquier default del Mode of Payment
+	pe.set_amounts()
+	pe.flags.ignore_permissions = True
+	pe.insert()
+	pe.submit()  # nativo: GL + Payment Ledger + outstanding + hooks fiscales (reclasificación IVA PPD)
+	return pe.name
+
+
+def _generar_y_finalizar_historico(pe_name, parsed, pago, raw):
+	"""Genera el Complemento con el generador PRODUCTIVO y le aplica la capa histórica.
+
+	1. `crear_complemento_pago_desde_pe` → documentos_relacionados + detalles_impuestos (lógica fiscal
+	   existente, SIN reimplementarla). 2. Identidad del CFDI externo (UUID, fechas, estatus) SIN PAC.
+	3. XML = fuente de verdad: concilia saldos/parcialidad/equivalencia por DoctoRelacionado e importe
+	   total de traslados; si difiere de lo generado, prevalece el XML (antes de contabilizar).
+	4. Adjunta el XML original y hace submit (NO timbra).
+	"""
+	from facturacion_mexico.complementos_pago.api import crear_complemento_pago_desde_pe
+
+	res = crear_complemento_pago_desde_pe(pe_name)
+	comp = frappe.get_doc("Complemento Pago MX", res["complemento_name"])
+	uuid = parsed["uuid"]
+	ajustes = []
+
+	# --- Identidad del CFDI externo (sin PAC) ---
+	comp.folio_fiscal = uuid
+	comp.uuid_sat = uuid
+	comp.id_documento = uuid
+	comp.status = "Timbrado"
+	comp.estatus_sat = "Vigente"
+	comp.version = "2.0"
+	comp.version_cfdi = "4.0"
+	comp.fm_creation_source = ""  # vacío: evita ofrecer cancelación PAC de un CFDI no timbrado aquí
+	if parsed.get("fecha_timbrado"):
+		comp.fecha_timbrado = get_datetime(parsed["fecha_timbrado"])
+	if parsed.get("no_certificado_sat"):
+		comp.no_certificado_sat = parsed["no_certificado_sat"]
+
+	# Fecha/hora y forma de pago EXACTAS del XML (el generador usó pe.posting_date y el MoP).
+	if pago.get("fecha_pago"):
+		comp.fecha_pago = get_datetime(pago["fecha_pago"])
+	if pago.get("forma_pago"):
+		comp.forma_pago_p = pago["forma_pago"]
+	if comp.pagos:
+		if pago.get("fecha_pago"):
+			comp.pagos[0].fecha_pago = get_datetime(pago["fecha_pago"])
+		if pago.get("forma_pago"):
+			comp.pagos[0].forma_pago_p = pago["forma_pago"]
+
+	# --- XML = fuente de verdad en DoctoRelacionado (saldos, parcialidad, equivalencia, moneda) ---
+	xml_docs = {(d.get("id_documento") or "").upper(): d for d in pago.get("docs", [])}
+	for dr in comp.documentos_relacionados:
+		xd = xml_docs.get((dr.id_documento or "").upper())
+		if not xd:
+			continue
+		if xd.get("num_parcialidad"):
+			dr.num_parcialidad = int(xd["num_parcialidad"])
+		if xd.get("moneda_dr"):
+			dr.moneda_dr = xd["moneda_dr"]
+		if flt(xd.get("equivalencia_dr")):
+			dr.equivalencia_dr = flt(xd["equivalencia_dr"])
+		if xd.get("objeto_imp_dr"):
+			dr.objeto_imp_dr = xd["objeto_imp_dr"]
+		xml_sa = flt(xd.get("imp_saldo_ant"))
+		xml_ip = flt(xd.get("imp_pagado"))
+		xml_si = flt(xd.get("imp_saldo_insoluto"))
+		if (
+			round(flt(dr.imp_saldo_ant) - xml_sa, 2)
+			or round(flt(dr.imp_pagado) - xml_ip, 2)
+			or round(flt(dr.imp_saldo_insoluto) - xml_si, 2)
+		):
+			ajustes.append(
+				f"{(dr.id_documento or '')[:8]} saldos "
+				f"gen({dr.imp_saldo_ant}/{dr.imp_pagado}/{dr.imp_saldo_insoluto})"
+				f"→xml({xml_sa}/{xml_ip}/{xml_si})"
+			)
+		dr.imp_saldo_ant, dr.imp_pagado, dr.imp_saldo_insoluto = xml_sa, xml_ip, xml_si
+
+	# --- XML = fuente de verdad en el TOTAL de impuestos trasladados (sin rehacer la clasificación) ---
+	xml_tras = sum(
+		flt(i.get("importe")) for i in pago.get("impuestos_p", []) if i.get("tipo_impuesto") == "Traslado"
+	)
+	gen_rows = [d for d in comp.detalles_impuestos if d.tipo_impuesto == "Traslado"]
+	if gen_rows and xml_tras:
+		gen_total = round(sum(flt(d.importe_dr) for d in gen_rows), 2)
+		diff = round(xml_tras - gen_total, 2)
+		if abs(diff) >= 0.01:
+			gen_rows[-1].importe_dr = round(flt(gen_rows[-1].importe_dr) + diff, 2)
+			ajustes.append(f"traslados_total gen({gen_total})→xml({round(xml_tras, 2)}) ajuste({diff})")
+
+	if ajustes:
+		frappe.logger("cfdi_historico_rep").info(f"REP {uuid}: ajuste XML fuente de verdad → {ajustes}")
+
+	comp.flags.ignore_permissions = True
+	comp.save()
+	save_file(fname=f"REP-{uuid}.xml", content=raw, dt="Complemento Pago MX", dn=comp.name, is_private=True)
 	comp.submit()  # before_submit: folio único + timbrado info; NO PAC
 	return comp.name
 
@@ -634,10 +793,22 @@ def _process_file(path: str, cfg: RunConfig, dry_run: bool, index: int) -> dict:
 			"detalle": f"crearía {len(validated)} PE {tipo_pe} + 1 Complemento ({len(pagos)} pago(s))",
 		}
 
-	# Apply: N Payment Entry (orden FechaPago) + 1 Complemento. Rollback TOTAL ante cualquier fallo.
+	# Apply. Rollback TOTAL ante cualquier fallo.
 	sp = "rephist_v_" + (uuid[:8] or str(index))
 	frappe.db.savepoint(sp)
 	try:
+		# RUTA DE REUTILIZACIÓN (EMITIDO, 1 Pago): Payment Entry por el NATIVO get_payment_entry
+		# (dispara los hooks fiscales de facturacion_mexico) + Complemento por el generador PRODUCTIVO
+		# crear_complemento_pago_desde_pe + capa histórica (identidad del CFDI externo, XML, SIN PAC).
+		# El XML es la fuente de verdad de importes (ya conciliado contra outstanding).
+		if direction == _DIR_EMITIDO and len(validated) == 1:
+			v = validated[0]
+			pe_name = _crear_pe_nativo(cfg, parsed, v["pago"], v["ref_map"], v["exch"], v["account"])
+			comp = _generar_y_finalizar_historico(pe_name, parsed, v["pago"], raw)
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit - durabilidad por REP en lote
+			return {**entry, "estado": "CREADA_VIGENTE", "payment_entry": pe_name, "complemento": comp}
+
+		# RUTA MANUAL (RECIBIDO o multi-Pago) — fuera del alcance del lote actual de 147.
 		pagos_data = []
 		for v in validated:  # orden FechaPago
 			pe_name = _crear_payment_entry(
