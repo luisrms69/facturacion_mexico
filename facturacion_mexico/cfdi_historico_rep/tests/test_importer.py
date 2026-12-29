@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import frappe
+from frappe.utils import flt
 
 from facturacion_mexico.cfdi_historico_rep import importer, rep_parser
 
@@ -264,6 +265,9 @@ def _run(
 		patch.object(importer, "_catalogo_ok", return_value=""),
 		patch.object(importer, "_crear_payment_entry", return_value=pe) as m_pe,
 		patch.object(importer, "_crear_complemento", return_value=comp) as m_comp,
+		# Ruta de reutilización (EMITIDO 1-Pago): se mockea para no tocar BD en los tests de dispatch.
+		patch.object(importer, "_crear_pe_nativo", return_value=pe),
+		patch.object(importer, "_generar_y_finalizar_historico", return_value=comp),
 		patch.object(importer.frappe.db, "savepoint", MagicMock()),
 		patch.object(importer.frappe.db, "rollback", MagicMock()),
 		patch.object(importer.frappe.db, "commit", MagicMock()),
@@ -273,18 +277,62 @@ def _run(
 
 
 class TestEmitido(unittest.TestCase):
-	def test_apply(self):
-		entry, m_pe, m_comp = _run(_tmpfile(), _cfg(), False, inv=_inv(customer="C-1"))
+	def test_apply_usa_ruta_reuso(self):
+		# EMITIDO 1-Pago en apply → PE NATIVO + generador PRODUCTIVO + capa histórica,
+		# NUNCA la ruta manual (_crear_payment_entry/_crear_complemento).
+		parsed = _parsed()
+		inv = _inv(customer="C-1")
+		with (
+			patch.object(importer, "parse_rep", return_value=parsed),
+			patch.object(importer, "existing_complemento", return_value=None),
+			patch.object(importer, "resolve_customer_by_rfc", return_value=("C-1", None)),
+			patch.object(importer, "resolve_supplier_by_rfc", return_value=("S-1", None)),
+			patch.object(importer, "resolve_si_by_uuid", return_value=(inv, None)),
+			patch.object(importer, "resolve_account_currency", return_value=None),
+			patch.object(importer, "_catalogo_ok", return_value=""),
+			patch.object(importer, "_crear_pe_nativo", return_value="PE-NAT") as m_nat,
+			patch.object(importer, "_generar_y_finalizar_historico", return_value="COMP-HIST") as m_fin,
+			patch.object(importer, "_crear_payment_entry") as m_manual_pe,
+			patch.object(importer, "_crear_complemento") as m_manual_comp,
+			patch.object(importer.frappe.db, "savepoint", MagicMock()),
+			patch.object(importer.frappe.db, "rollback", MagicMock()),
+			patch.object(importer.frappe.db, "commit", MagicMock()),
+		):
+			entry = importer._process_file(_tmpfile(), _cfg(), False, 0)
 		self.assertEqual(entry["estado"], "CREADA_VIGENTE")
 		self.assertEqual(entry["direccion"], importer._DIR_EMITIDO)
-		self.assertEqual(m_pe.call_args.args[5], importer._DIR_EMITIDO)  # direction
-		self.assertEqual(m_pe.call_args.args[6], "Banco - TC")  # paid_to account
-		m_comp.assert_called_once()
+		self.assertEqual(entry["payment_entry"], "PE-NAT")
+		self.assertEqual(entry["complemento"], "COMP-HIST")
+		m_nat.assert_called_once()
+		self.assertEqual(m_nat.call_args.args[5], "Banco - TC")  # cuenta paid_to del manifest (6º arg)
+		m_fin.assert_called_once()
+		m_manual_pe.assert_not_called()  # NO la ruta manual para EMITIDO 1-Pago
+		m_manual_comp.assert_not_called()
 
 	def test_dryrun_no_crea(self):
 		entry, m_pe, _mc = _run(_tmpfile(), _cfg(), True, inv=_inv(customer="C-1"))
 		self.assertEqual(entry["estado"], "CREADA_VIGENTE")
 		m_pe.assert_not_called()
+
+
+class TestMopPorFormaPago(unittest.TestCase):
+	"""FormaDePagoP (código SAT) → Mode of Payment 'NN Descripción' (insumo del generador productivo)."""
+
+	def test_resuelve_codigo(self):
+		with patch.object(
+			importer.frappe,
+			"get_all",
+			return_value=["03 Transferencia electrónica de fondos", "01 Efectivo"],
+		):
+			self.assertEqual(importer._mop_por_forma_pago("03"), "03 Transferencia electrónica de fondos")
+
+	def test_codigo_desconocido_none(self):
+		with patch.object(importer.frappe, "get_all", return_value=["01 Efectivo"]):
+			self.assertIsNone(importer._mop_por_forma_pago("99"))
+
+	def test_vacio_none(self):
+		self.assertIsNone(importer._mop_por_forma_pago(""))
+		self.assertIsNone(importer._mop_por_forma_pago(None))
 
 
 class TestRecibido(unittest.TestCase):
@@ -455,5 +503,212 @@ class TestMultiPago(unittest.TestCase):
 		self.assertTrue(all(pd["pe_name"] is None for pd in pagos_data))
 
 
+# ── capa histórica: XML = fuente de verdad + identidad CFDI externo + sin PAC ──────────
+# Verifica _generar_y_finalizar_historico de forma DETERMINISTA (sin PE/SI/CoA): se mockea el
+# generador productivo crear_complemento_pago_desde_pe devolviendo un Complemento REAL (status
+# Pendiente) con saldos/parcialidad/impuestos DISTINTOS al XML; la capa histórica debe:
+#  1. fijar la identidad del CFDI externo (folio=UUID, status Timbrado/Vigente, sin PAC),
+#  2. conservar fecha Y hora originales del XML,
+#  3. sobrescribir DoctoRelacionado (saldos/parcialidad) con los valores del XML (fuente de verdad),
+#  4. conciliar el total de traslados al importe del XML,
+#  5. dejar el Complemento en docstatus=1 (submit) SIN timbrar.
+UUID_FIN = "33333333-3333-4333-8333-333333333333"
+UUID_DOC = "44444444-4444-4444-8444-444444444444"
+
+
+class TestFinalizarHistorico(unittest.TestCase):
+	def _comp_pendiente(self, company, customer):
+		"""Crea un Complemento Pago MX 'Pendiente' (como lo deja el generador productivo) con
+		valores DISTINTOS a los del XML, para comprobar que la capa histórica los corrige."""
+		comp = frappe.new_doc("Complemento Pago MX")
+		comp.company = company
+		comp.customer = customer
+		comp.status = "Pendiente"
+		comp.fm_creation_source = "Timbrado directo"
+		comp.fecha_pago = _get_datetime("2026-06-15")  # sin hora (como pe.posting_date)
+		comp.forma_pago_p = "99"  # distinto del XML (03)
+		comp.moneda_p = "MXN"
+		comp.monto_p = 1160.0
+		comp.append(
+			"pagos",
+			{
+				"pago_idx": 1,
+				"fecha_pago": _get_datetime("2026-06-15"),
+				"forma_pago_p": "99",
+				"moneda_p": "MXN",
+				"monto_p": 1160.0,
+			},
+		)
+		comp.append(
+			"documentos_relacionados",
+			{
+				"id_documento": UUID_DOC,
+				"moneda_dr": "MXN",
+				"equivalencia_dr": 1.0,
+				"num_parcialidad": 5,  # distinto del XML (1)
+				"imp_saldo_ant": 9999.0,  # distinto del XML (1160)
+				"imp_pagado": 1160.0,  # == XML (para que el cuadre inicial pase)
+				"imp_saldo_insoluto": 8839.0,  # distinto del XML (0)
+				"objeto_imp_dr": "02",
+				"tipo_documento": "Sales Invoice",
+			},
+		)
+		comp.append(
+			"detalles_impuestos",
+			{
+				"tipo_impuesto": "Traslado",
+				"impuesto": "002",
+				"tipo_factor": "Tasa",
+				"tasa_cuota": 0.16,
+				"base_dr": 625.0,
+				"importe_dr": 100.0,  # distinto del XML (160) → debe ajustarse
+				"documento_relacionado": UUID_DOC,
+			},
+		)
+		comp.flags.ignore_permissions = True
+		comp.insert(ignore_mandatory=True)  # folio_fiscal se fija en la capa histórica
+		return comp.name
+
+	def test_capa_historica_corrige_contra_xml_y_submit_sin_pac(self):
+		company = frappe.get_all("Company", pluck="name", limit=1)[0]
+		cust = "REP-FIN-" + frappe.generate_hash()[:6]
+		parsed = {
+			"uuid": UUID_FIN,
+			"fecha_timbrado": "2026-06-15T12:00:05",
+			"no_certificado_sat": "30001000000500000001",
+		}
+		pago = {
+			"fecha_pago": "2026-06-15T12:34:56",  # fecha Y hora originales del CFDI
+			"forma_pago": "03",
+			"docs": [
+				{
+					"id_documento": UUID_DOC,
+					"num_parcialidad": "1",
+					"moneda_dr": "MXN",
+					"equivalencia_dr": "1",
+					"objeto_imp_dr": "02",
+					"imp_saldo_ant": "1160.00",
+					"imp_pagado": "1160.00",
+					"imp_saldo_insoluto": "0.00",
+				}
+			],
+			"impuestos_p": [
+				{"tipo_impuesto": "Traslado", "impuesto": "002", "importe": "160.00", "base": "1000.00"}
+			],
+		}
+		frappe.db.savepoint("rep_fin_hist")
+		try:
+			c = frappe.new_doc("Customer")
+			c.customer_name = cust
+			c.customer_type = "Company"
+			c.flags.ignore_permissions = True
+			c.insert()
+			comp_name = self._comp_pendiente(company, cust)
+			with (
+				patch(
+					"facturacion_mexico.complementos_pago.api.crear_complemento_pago_desde_pe",
+					return_value={"complemento_name": comp_name},
+				),
+				patch.object(importer, "save_file", MagicMock()),
+			):
+				name = importer._generar_y_finalizar_historico("PE-DUMMY", parsed, pago, b"<x/>")
+			comp = frappe.get_doc("Complemento Pago MX", name)
+			# 1. Identidad CFDI externo + sin PAC
+			self.assertEqual(comp.folio_fiscal, UUID_FIN)
+			self.assertEqual(comp.uuid_sat, UUID_FIN)
+			self.assertEqual(comp.status, "Timbrado")
+			self.assertEqual(comp.estatus_sat, "Vigente")
+			self.assertEqual(comp.fm_creation_source, "")  # vacío → no ofrece cancelación PAC
+			self.assertEqual(comp.docstatus, 1)  # submit SIN timbrar
+			self.assertEqual(_get_datetime(comp.fecha_timbrado), _get_datetime("2026-06-15T12:00:05"))
+			# 2. Fecha Y hora del XML conservadas
+			self.assertEqual(_get_datetime(comp.fecha_pago).hour, 12)
+			self.assertEqual(_get_datetime(comp.fecha_pago).minute, 34)
+			self.assertEqual(comp.forma_pago_p, "03")  # corregido desde el XML
+			# 3. DoctoRelacionado = XML (fuente de verdad)
+			dr = comp.documentos_relacionados[0]
+			self.assertEqual(dr.num_parcialidad, 1)
+			self.assertEqual(flt(dr.imp_saldo_ant), 1160.0)
+			self.assertEqual(flt(dr.imp_saldo_insoluto), 0.0)
+			# 4. Total de traslados conciliado al XML (160, no 100)
+			self.assertEqual(flt(comp.detalles_impuestos[0].importe_dr), 160.0)
+		finally:
+			frappe.db.rollback(save_point="rep_fin_hist")
+
+
 if __name__ == "__main__":
 	unittest.main()
+
+
+# ── Regresión: FechaPago del XML (ISO con 'T') -> Datetime del Complemento ──────
+# Reproduce el fallo "TypeError: '>' not supported between 'str' and 'datetime.date'"
+# (Complemento Pago MX.validate_fecha_pago) cuando el importador asignaba la FechaPago
+# cruda del XML (string "YYYY-MM-DDThh:mm:ss"). El fix normaliza con get_datetime, de modo
+# que fecha_pago queda como datetime y SE CONSERVAN fecha Y hora originales del XML.
+from frappe.utils import get_datetime as _get_datetime
+
+
+class TestFechaPagoRegresion(unittest.TestCase):
+	"""Inserta un Complemento REAL (savepoint + rollback) con FechaPago ISO ('T') del XML.
+	Antes del fix: TypeError en validate_fecha_pago (str > date.today()). Con el fix:
+	fecha_pago queda Datetime y conserva fecha Y hora originales del XML."""
+
+	def test_fecha_pago_conserva_fecha_y_hora_del_xml(self):
+		company = frappe.get_all("Company", pluck="name", limit=1)[0]
+		cust = "REP-FECHA-" + frappe.generate_hash()[:6]
+		frappe.db.savepoint("rep_fecha_reg")
+		try:
+			c = frappe.new_doc("Customer")
+			c.customer_name = cust
+			c.customer_type = "Company"
+			c.flags.ignore_permissions = True
+			c.insert()
+			cfg = types.SimpleNamespace(
+				company=company,
+				company_rfc=CO_RFC,
+				cancelled_marker="cancel",
+				tolerance=0.05,
+				paid_to_account=None,
+				paid_from_account=None,
+				paid_to_accounts={},
+				paid_from_accounts={},
+				company_currency="MXN",
+			)
+			parsed = {
+				"uuid": "22222222-2222-4222-8222-222222222222",
+				"receptor_rfc": CUS_RFC,
+				"fecha_timbrado": "2026-06-15T12:00:05",  # ISO con 'T' (como el XML real)
+				"no_certificado_sat": "",
+				"cfdi_relacionados": None,
+			}
+			pago = {
+				"fecha_pago": "2026-06-15T12:34:56",  # fecha Y hora originales del CFDI
+				"forma_pago": "03",
+				"moneda_p": "MXN",
+				"tipo_cambio_p": "1",
+				"monto": "1160.00",
+				"num_operacion": "OP1",
+				"rfc_emisor_cta_ord": "",
+				"nom_banco_ord_ext": "",
+				"cta_ordenante": "",
+				"rfc_emisor_cta_ben": "",
+				"cta_beneficiario": "",
+				"docs": [],
+				"impuestos_p": [],
+			}
+			pagos_data = [{"pago_idx": 1, "pago": pago, "doc_links": {}, "pe_name": None}]
+			with (
+				patch.object(importer, "resolve_customer_by_rfc", return_value=(cust, None)),
+				patch.object(importer, "save_file", MagicMock()),
+			):
+				name = importer._crear_complemento(
+					cfg, parsed, pagos_data, "Vigente", importer._DIR_EMITIDO, b"<x/>"
+				)
+			comp = frappe.get_doc("Complemento Pago MX", name)
+			self.assertEqual(_get_datetime(comp.fecha_pago), _get_datetime("2026-06-15T12:34:56"))
+			self.assertEqual(_get_datetime(comp.fecha_pago).hour, 12)
+			self.assertEqual(_get_datetime(comp.fecha_pago).minute, 34)
+			self.assertEqual(_get_datetime(comp.pagos[0].fecha_pago), _get_datetime("2026-06-15T12:34:56"))
+			self.assertEqual(_get_datetime(comp.fecha_timbrado), _get_datetime("2026-06-15T12:00:05"))
+		finally:
+			frappe.db.rollback(save_point="rep_fecha_reg")

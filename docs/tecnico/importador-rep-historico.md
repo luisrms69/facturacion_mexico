@@ -18,6 +18,38 @@ Importa CFDI de pago (REP 2.0, tipo `P`) históricos como **Payment Entry nativo
 - **RECIBIDO** (`receptor == Company`): contraparte = **Supplier** (emisor) → Payment Entry **Pay** →
   referencias a **Purchase Invoice** (por `fm_cfdi_uuid`).
 
+## Construcción del Payment Entry y el Complemento
+
+Dos rutas según la forma del REP (se elige en `_process_file`):
+
+### Ruta de reutilización — EMITIDO con **un solo** nodo Pago (caso mayoritario)
+
+Reutiliza el flujo **productivo**, sin reimplementar asignación ni lógica fiscal:
+
+1. **Payment Entry nativo** (`_crear_pe_nativo`): `erpnext…payment_entry.get_payment_entry()` siembra el
+   PE (party, CxC, tasas); se reconstruyen las **references** desde el REP (factura + `ImpPagado`), se
+   fija `paid_to` del manifest, `posting_date`/hora y `reference_no` del XML, y `mode_of_payment` derivado
+   de `FormaDePagoP` (`_mop_por_forma_pago`, nombre `NN …`, insumo del generador). El `submit()` dispara
+   los **hooks fiscales existentes** (p. ej. `cargar_impuestos_en_payment_entry`, reclasificación IVA PPD):
+   el importador **no** calcula impuestos.
+2. **Complemento por el generador productivo** (`crear_complemento_pago_desde_pe`): produce
+   `documentos_relacionados` y `detalles_impuestos` con la lógica fiscal ya existente.
+3. **Capa histórica** (`_generar_y_finalizar_historico`): fija la identidad del CFDI externo
+   (`folio_fiscal`/`uuid_sat`/`id_documento` = UUID, `fecha_timbrado`, `no_certificado_sat`,
+   `status=Timbrado`, `estatus_sat=Vigente`, `fm_creation_source` vacío), **conserva fecha y hora
+   originales del XML**, y aplica el **XML como fuente de verdad**: concilia `num_parcialidad`/saldos por
+   `DoctoRelacionado` y el **total de traslados** contra el REP; adjunta el XML original y hace `submit()`
+   **sin PAC**.
+
+### Ruta manual — RECIBIDO o **multi-Pago**
+
+`_crear_payment_entry` + `_crear_complemento` (modelo canónico N Pagos descrito abajo). Es la ruta
+histórica original, intacta.
+
+> **Normalización de fechas:** las fechas del XML (ISO con `T`) se convierten con `get_datetime()` antes
+> de asignarse a los campos Datetime del Complemento (evita el `TypeError` en `validate_fecha_pago` y
+> conserva fecha **y** hora originales).
+
 ## Modelo canónico multi-Pago
 
 Un CFDI REP =
@@ -111,9 +143,23 @@ bench --site <site> execute facturacion_mexico.cfdi_historico_rep.importer.run \
   --kwargs "{'source_dir': '<ruta>', 'manifest': '<manifest.json>', 'dry_run': 1}"
 ```
 
+## Reclasificación de IVA — característica de redondeo (conocida)
+
+En la ruta de reutilización, la reclasificación IVA PPD (209→208) la calcula el **hook productivo**
+(`cargar_impuestos_en_payment_entry`) con filas `On Paid Amount` cuyo `rate` se redondea a 6 decimales.
+En pagos grandes multi-factura, o cuando el propio CFDI redondeó distinto al proporcional de ERPNext, el
+importe reclasificado en el **GL** puede diferir **≤ un par de centavos** del `TrasladosP` del XML. El
+**complemento fiscal** (`detalles_impuestos`) sí refleja el importe del XML; el desfase vive solo en el
+*split* interno 208/209 del GL y es idéntico a cualquier cobro desde la UI (no lo introduce el importador).
+No se corrige en el importador para **no** alterar el mecanismo productivo de reclasificación; las
+diferencias se documentan para tratamiento de Finanzas.
+
 ## Estado de validación
 
 Cubierto por **tests unitarios** (parser REP 2.0, reconciliación fuerte, EMITIDO/RECIBIDO, multi-Pago
-→ N PE + 1 Complemento, monedas cruzadas, rollback total, cancelado multi-Pago, idempotencia). La
-construcción cross-currency del Payment Entry usa tasas derivadas y ERPNext como árbitro final; **no**
-está validada end-to-end con datos reales todavía.
+→ N PE + 1 Complemento, monedas cruzadas, rollback total, cancelado multi-Pago, idempotencia, dispatch de
+la ruta de reutilización, `_mop_por_forma_pago`, normalización de fecha) y por una **prueba de integración
+CI con datos sintéticos** que crea documentos reales (SI PPD/IVA + FFM → PE nativo con reclasificación →
+Complemento histórico) y verifica importes/saldos/impuestos contra el XML. La ruta de reutilización fue
+además **validada con datos reales** (carga de un lote emitido en un site de prueba: PE nativo, saldos y
+GL balanceado, complementos exactos contra los XML).
