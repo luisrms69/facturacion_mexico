@@ -197,6 +197,42 @@ def run():
 	frappe.db.set_default("country", "Mexico")
 	frappe.db.commit()
 
+	# --- 12) Ejercicios fiscales requeridos por los datos de prueba ---
+	#     Los tests fijan fechas de 2025-2026; el bootstrap nativo de ERPNext solo crea el ejercicio del
+	#     año en curso, así que al cambiar de año (p. ej. 2027) esas fechas quedan sin Fiscal Year activo
+	#     (FiscalYearError). Se siembra una ventana fija (2025-2026, fechas hardcodeadas de los tests) +
+	#     móvil (año anterior/actual/siguiente) que se adelanta al rollover anual. Los ejercicios se crean
+	#     SIN company (globales) para que `get_fiscal_year` los resuelva con cualquier company — incluida
+	#     la que cada test cree en su propio setUpClass después del seed (erpnext.accounts.utils
+	#     _get_fiscal_years devuelve los FY sin company para todas). Idempotente, solo entorno de test.
+	from frappe.utils import getdate
+
+	cur_year = getdate().year
+	fiscal_years = sorted({2025, 2026, cur_year - 1, cur_year, cur_year + 1})
+	companies = [c.name for c in frappe.get_all("Company", fields=["name"])]
+	for y in fiscal_years:
+		fy_name = str(y)
+		if frappe.db.exists("Fiscal Year", fy_name):
+			continue
+		payload = {
+			"doctype": "Fiscal Year",
+			"year": fy_name,
+			"year_start_date": f"{y}-01-01",
+			"year_end_date": f"{y}-12-31",
+		}
+		try:
+			frappe.get_doc(dict(payload)).insert(ignore_permissions=True)
+		except frappe.NameError:
+			# Solapamiento con un Fiscal Year global preexistente (p. ej. los registros `_Test Fiscal
+			# Year` que cargan otras suites sin --lightmode): validate_overlap nativo solo bloquea
+			# cuando AMBOS ejercicios son globales, así que acotar el nuevo por company lo evita. No
+			# ocurre en CI (DB limpio con --lightmode, sin registros _Test).
+			doc = frappe.get_doc(dict(payload))
+			for co in companies:
+				doc.append("companies", {"company": co})
+			doc.insert(ignore_permissions=True)
+	frappe.db.commit()
+
 	# Reporte rápido
 	report = {
 		"impuesto_sat": [i for i in ("001", "002", "003") if frappe.db.exists("Impuesto SAT", i)],
@@ -229,5 +265,6 @@ def run():
 			for a in ("TEST_AUTOMOTIVE", "TEST_RETAIL", "TEST_GENERIC")
 			if frappe.db.exists("Addenda Type", a)
 		],
+		"fiscal_years": [str(y) for y in fiscal_years if frappe.db.exists("Fiscal Year", str(y))],
 	}
 	print("CI_PRE_REPORT", report)
