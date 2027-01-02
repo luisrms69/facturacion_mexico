@@ -35,6 +35,30 @@ def run():
 			}
 		).insert(ignore_permissions=True)
 
+	# --- 3a) Supplier Group raíz + hoja ---
+	#     ERPNext los crea en el Setup Wizard (install_fixtures); un site de CI sin wizard no los tiene,
+	#     y generate_missing_suppliers falla ("No se encontró Supplier Group") al crear un Supplier nuevo
+	#     desde un CFDI Recibido. Mismo patrón que Customer Group. Idempotente, solo entorno de test.
+	if not frappe.db.exists("Supplier Group", "All Supplier Groups"):
+		frappe.get_doc(
+			{
+				"doctype": "Supplier Group",
+				"name": "All Supplier Groups",
+				"supplier_group_name": "All Supplier Groups",
+				"is_group": 1,
+			}
+		).insert(ignore_permissions=True)
+	if not frappe.db.exists("Supplier Group", "Services"):
+		frappe.get_doc(
+			{
+				"doctype": "Supplier Group",
+				"name": "Services",
+				"supplier_group_name": "Services",
+				"is_group": 0,
+				"parent_supplier_group": "All Supplier Groups",
+			}
+		).insert(ignore_permissions=True)
+
 	# --- 3b) Party Types — ERPNext solo los crea en el Setup Wizard (install_fixtures),
 	#     no en after_install. Un site de CI sin wizard no los tiene y las validaciones
 	#     contables (gl_entry.validate_account_party_type) fallan. Valores oficiales
