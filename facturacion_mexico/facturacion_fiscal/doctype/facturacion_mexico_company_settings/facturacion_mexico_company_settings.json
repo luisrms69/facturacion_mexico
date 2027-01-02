@@ -40,7 +40,8 @@
   "pdf_nota_pue",
   "pdf_nota_ppd",
   "section_gastos_empleados",
-  "fm_cuenta_control_empleados"
+  "fm_cuenta_control_empleados",
+  "fm_cuenta_intereses_factoraje"
  ],
  "fields": [
   {
@@ -268,6 +269,13 @@
    "fieldtype": "Link",
    "label": "Cuenta de Control de Gastos Pagados por Empleados",
    "options": "Account"
+  },
+  {
+   "fieldname": "fm_cuenta_intereses_factoraje",
+   "fieldtype": "Link",
+   "label": "Cuenta de Intereses de Factoraje",
+   "options": "Account",
+   "description": "Cuenta de gasto financiero (p. ej. Gastos financieros) que se carga automáticamente como paid_to en el Payment Entry de compensación (forma 17) de factoraje. Debe ser cuenta de la empresa y de tipo gasto."
   }
  ],
  "links": [],

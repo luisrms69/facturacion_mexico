@@ -1,73 +1,86 @@
 # CONTINUITY.md — facturacion_mexico
 
-**Fecha:** 2026-12-28
-**Rama activa:** `fix/rep-fechapago-normalize`
-**Tarea actual:** Mejora del **importador histórico de REP** (`cfdi_historico_rep`): ruta de
-reutilización (PE nativo + generador productivo de complemento + capa histórica) para REP EMITIDO de un
-solo Pago. En `/ship pr` hacia `main` con bump **v1.12.0** (MINOR). Sin merge (lo hace el usuario).
+**Fecha:** 2027-01-01
+**Rama activa:** `feat/factoraje-financiero`
+**Tarea actual:** Soporte de **factoraje financiero** en el Complemento de Recepción de Pagos (REP),
+reutilizando el Payment Entry nativo. En `/ship pr` hacia `main` con bump **v1.13.0** (MINOR). Sin merge
+(lo hace el usuario).
 
 ---
 
 ## Recuperación rápida
 
 Estoy trabajando en:
-El importador histórico de REP ahora, para **REP EMITIDO con un solo nodo Pago**, construye el Payment
-Entry con el `get_payment_entry` **nativo** de ERPNext (los hooks fiscales existentes calculan y
-reclasifican el IVA), genera el Complemento con el generador **productivo**
-`crear_complemento_pago_desde_pe`, y aplica una **capa histórica** que fija la identidad del CFDI externo,
-usa el **XML como fuente de verdad** (saldos, parcialidad, impuestos) y registra el Complemento **sin
-PAC**. La ruta manual (RECIBIDO / multi-Pago) queda intacta. Incluye la normalización de fechas del XML
-(ISO con `T`) con `get_datetime`.
+Factoraje financiero sobre REP. El cliente deudor conserva el adeudo y las referencias a sus facturas; el
+**receptor fiscal del REP es el factor** (reutilizando el mecanismo de receptor alternativo ya existente,
+el mismo patrón de Venta Mostrador). Se mantiene **un Payment Entry por REP**. En la **compensación
+(forma SAT 17)** de factoraje, el `paid_to` se fija automáticamente a la **cuenta de intereses
+financieros configurada por empresa** (sin movimiento bancario, sin Journal Entry de ajuste); la
+**transferencia (03)** conserva el banco nativo. La reclasificación de IVA y la lógica contable/fiscal no
+se modifican. El **aforo** se maneja con pagos parciales nativos (saldo pendiente), sin desarrollo
+adicional.
 
 Objetivo inmediato:
-`/ship pr` hacia `main` con bump **v1.12.0** (MINOR). Sin merge (lo hace el usuario).
+`/ship pr` hacia `main` con bump **v1.13.0** (MINOR). Sin merge (lo hace el usuario).
 
 Criterio de avance:
-PR verde (CI); tras merge: `/sync-check` + `/ship release` v1.12.0. **No requiere** `bench migrate` ni
-`bench build` (solo código Python + tests + doc; sin cambios de schema/fixtures). La re-carga del lote de
-REP en staging/producción es un paso operativo aparte, por el procedimiento del servidor.
+PR verde (CI); tras merge: `/sync-check` + `/ship release` v1.13.0. **Requiere `bench migrate`** en los
+sites al instalar (crea los custom fields de Payment Entry y el campo de Company Settings). No requiere
+`bench build` adicional más allá del estándar de assets.
 
 ---
 
 ## Estado actual (implementado en la rama)
 
-- **`cfdi_historico_rep/importer.py`:** ruta de reutilización para EMITIDO 1-Pago (`_crear_pe_nativo`
-  nativo + `crear_complemento_pago_desde_pe` + `_generar_y_finalizar_historico`); `_mop_por_forma_pago`
-  (FormaDePagoP → Mode of Payment); normalización de fechas del XML con `get_datetime` en
-  `_crear_complemento`. Ruta manual (`_crear_payment_entry`/`_crear_complemento`) **byte-idéntica** para
-  RECIBIDO / multi-Pago.
-- **`cfdi_historico_rep/tests/test_importer.py`:** tests de dispatch de la ruta de reutilización,
-  `_mop_por_forma_pago`, y regresión de normalización de fecha.
-- **`cfdi_historico_rep/tests/test_integracion_reuso.py` (nuevo):** integración CI con **datos
-  sintéticos** que crea documentos reales (SI PPD/IVA + FFM → PE nativo con reclasificación →
-  Complemento) y verifica importes/saldos/impuestos contra el XML; sin depender de datos de cliente.
-- **`docs/tecnico/importador-rep-historico.md`:** ruta de reutilización, normalización de fecha,
-  característica de redondeo de IVA del hook productivo, estado de validación.
-- **`__init__.py`:** bump `1.11.1 → 1.12.0` (MINOR).
+- **`complementos_pago/hooks_handlers/payment_entry_factoraje.py` (nuevo):** hook `before_validate` que,
+  en factoraje + compensación 17, fuerza `paid_to` a la cuenta de intereses por empresa (valida empresa /
+  cuenta hoja / `root_type=Expense`); fuera de factoraje no tiene efecto.
+- **`complementos_pago/hooks_handlers/payment_entry_validate.py`:** `check_ppd_requirement` (sin cambios de
+  responsabilidad) + nuevo handler separado `require_mode_of_payment_si_complemento` que exige la forma de
+  pago al contabilizar cuando el cobro requiere complemento (reutiliza `_resolver_forma_pago_sat`).
+- **`complementos_pago/api.py`:** helper `_resolver_receptor_complemento` (receptor = factor | Venta
+  Mostrador | cliente deudor) extraído y reutilizado en `timbrar_complemento_pago` (que conserva su
+  `@frappe.whitelist()`).
+- **`public/js/payment_entry.js`:** UX — `fm_es_factoraje`/`fm_factor` tras el cliente; `paid_to`
+  read-only en compensación de factoraje; `mode_of_payment` obligatorio cuando requiere complemento.
+- **Fixtures / DocType:** `Payment Entry-fm_es_factoraje` (Check) y `fm_factor` (Link Customer, reqd
+  condicional) en `custom_field.json` + filtro en `hooks.py`; `fm_cuenta_intereses_factoraje` (Link
+  Account) en el DocType propio `Facturacion Mexico Company Settings`.
+- **`docs/tecnico/factoraje-financiero.md` (nuevo)** + nav y `exclude_docs` en `mkdocs.yml`.
+- **`complementos_pago/tests/test_factoraje.py` (nuevo):** 9 pruebas (compensación fuerza cuenta, GL/PLE
+  sin banco, receptor factor, parcial/total, cancelación, validaciones, forma obligatoria, whitelist,
+  no-regresión).
+- **`__init__.py`:** bump `1.12.0 → 1.13.0` (MINOR).
 
-Validado: suite completa `facturacion_mexico` en verde vía `/test-guard` (seed + `--lightmode`); módulos
-del importador 34 + 1 OK. La ruta de reutilización fue además validada con datos reales en un site de
-prueba (PE nativo, saldos, GL balanceado y complementos exactos contra los XML del lote).
+Validado: `test_factoraje` 9/9 + no-regresión (integración REP, importer, reclasificación, complemento
+MVP, check_ppd) en aislamiento OK; ruff + prettier OK. Datos sintéticos en sitio de tests, sin PAC.
 
 ---
 
 ## Decisiones vigentes no evidentes en el código
 
-- **No se corrige el redondeo de IVA de la reclasificación.** El hook productivo
-  `cargar_impuestos_en_payment_entry` arma la reclasificación 209→208 con `rate` a 6 decimales; en pagos
-  grandes o por el redondeo propio del CFDI, el GL puede diferir **≤ un par de centavos** del `TrasladosP`
-  del XML. El **complemento fiscal es exacto**; el desfase vive solo en el split interno 208/209 del GL.
-  Se descartó la corrección aditiva por filas `Actual` (ERPNext exige contrapartida en el banco para
-  `Actual` no inclusivo → líneas net-zero en el banco). Las diferencias quedan **documentadas para
-  tratamiento de Finanzas**; no se modifica el mecanismo productivo.
-- **Sin PAC:** `fm_creation_source` vacío → la UI no ofrece cancelación/timbrado de un CFDI externo.
+- **Reutilización total del PE nativo:** sin Journal Entries de ajuste ni movimientos bancarios
+  artificiales. La compensación postea `Dr cuenta de intereses / Cr clientes` vía `paid_to` (cuenta de
+  gasto) — server-side confirma 0 movimientos de banco y liquidación de la SI por Payment Ledger.
+- **Receptor = factor** por el mecanismo de receptor alternativo existente (no se toca la party del PE).
+- **Centro de costo del PE** = el del encabezado de la SI (comportamiento nativo de `get_payment_entry`);
+  cualquier homologación CC ingreso↔interés es decisión de Finanzas, no de esta implementación.
+- **CFDI de intereses del factor:** escenario pendiente de confirmación → fuera de alcance; si existe, se
+  revisa aparte para no duplicar el gasto.
 
 ### Fuera de alcance
-- Corrección del redondeo de IVA (decisión de Finanzas).
-- Re-carga del lote de REP en staging/producción (operación de servidor, aparte).
+- CFDI de intereses emitido por el factor (pendiente de confirmación).
+- Homologación de centro de costo ingreso↔interés (decisión de Finanzas).
+- Reclasificación de IVA (sin cambios; comportamiento ya validado).
+
+### Salvedad de pruebas
+- El run `/test-guard --app --lightmode` reporta 11 errores `ImportError: Payment Entry` del runner que
+  afectan también a tests preexistentes y **pasan en aislamiento**; no atribuibles definitivamente a
+  `main` ni a este cambio.
 
 ---
 
 ## No commitear
-- `facturacion_mexico/one_offs/*` · `docs/audit/*` · `scripts/*` locales · `working_docs/private/` ·
-  datos de cliente (rutas privadas fuera del repo).
+- `facturacion_mexico/one_offs/*` · `docs/audit/*` · `docs/tecnico/evaluacion-factoraje.md` (confidencial,
+  excluido de MkDocs) · `scripts/*` locales · `working_docs/private/` · datos de cliente (rutas privadas
+  fuera del repo).

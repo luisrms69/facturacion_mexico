@@ -51,3 +51,19 @@ def check_ppd_requirement(doc, method=None):
 	)
 
 	doc.fm_require_complement = 1 if ppd_timbradas else 0
+
+
+def require_mode_of_payment_si_complemento(doc, method=None):
+	"""Valida la Forma de Pago obligatoria cuando el cobro requiere Complemento.
+
+	Handler de validación **separado** de `check_ppd_requirement` (que solo calcula el flag). Se
+	registra después en `doc_events`, de modo que `fm_require_complement` ya está establecido.
+
+	Regla: si el PE requiere complemento (factura PPD timbrada) y se está **contabilizando**
+	(`docstatus=1`), la Forma de Pago es obligatoria. Se reutiliza el resolvedor canónico
+	`_resolver_forma_pago_sat` (valida presencia y validez SAT). Los PE que no requieren REP
+	(`fm_require_complement=0`) no se ven afectados."""
+	if doc.get("fm_require_complement") and doc.docstatus == 1:
+		from facturacion_mexico.complementos_pago.api import _resolver_forma_pago_sat
+
+		_resolver_forma_pago_sat(doc.get("mode_of_payment"))

@@ -32,6 +32,7 @@ theme:
 # Exclude quarantine and working_docs from MkDocs processing
 exclude_docs: |
   _quarantine/
+  tecnico/evaluacion-factoraje.md
 
 # Basic plugins
 plugins:
@@ -79,6 +80,7 @@ nav:
     - Importador CFDI emitidos: tecnico/importador-cfdi-emitidos.md
     - Importador CFDI de compra: tecnico/importador-cfdi-compras.md
     - Importador REP histórico: tecnico/importador-rep-historico.md
+    - Factoraje financiero: tecnico/factoraje-financiero.md
     - Preparación de terceros: tecnico/preparacion-terceros.md
     - Ventas extranjeras (income account): tecnico/ventas-extranjeras-ingreso.md
     - ADRs:

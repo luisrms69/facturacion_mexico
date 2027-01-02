@@ -199,12 +199,14 @@ fixtures = [
 					"Item-fm_column_break_item_sat",
 					# Sales Invoice Item custom fields (1 campo)
 					"Sales Invoice Item-fm_descripcion_cfdi",
-					# Payment Entry custom fields (5 campos)
+					# Payment Entry custom fields (7 campos)
 					"Payment Entry-fm_complement_generated",
 					"Payment Entry-fm_complemento_pago",
 					"Payment Entry-fm_comp_summary_html",
 					"Payment Entry-fm_informacion_fiscal_section",
 					"Payment Entry-fm_require_complement",
+					"Payment Entry-fm_es_factoraje",
+					"Payment Entry-fm_factor",
 					# Sales Invoice custom fields (33 campos activos + 7 migrados)
 					"Sales Invoice-fm_addenda_column_break",
 					"Sales Invoice-fm_addenda_errors",
@@ -451,8 +453,10 @@ doc_events = {
 	# =============================================================================
 	# Payment Entry PPD - Complementos automáticos + Reclasificación fiscal
 	"Payment Entry": {
+		"before_validate": "facturacion_mexico.complementos_pago.hooks_handlers.payment_entry_factoraje.aplicar_cuenta_factoraje",
 		"validate": [
 			"facturacion_mexico.complementos_pago.hooks_handlers.payment_entry_validate.check_ppd_requirement",
+			"facturacion_mexico.complementos_pago.hooks_handlers.payment_entry_validate.require_mode_of_payment_si_complemento",
 			"facturacion_mexico.facturacion_fiscal.services.payment_entry_reclasificacion.cargar_impuestos_en_payment_entry",
 		],
 		"on_submit": "facturacion_mexico.complementos_pago.hooks_handlers.payment_entry_submit.create_complement_if_required",

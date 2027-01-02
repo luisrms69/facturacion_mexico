@@ -269,6 +269,44 @@ def _build_related_docs(comp, pago_idx=None):
 	return related
 
 
+def _resolver_receptor_complemento(comp) -> str:
+	"""Resuelve el receptor FISCAL del complemento (puede diferir del cliente deudor).
+
+	Reutiliza el mecanismo de receptor alternativo:
+	- **Factoraje** (`Payment Entry.fm_es_factoraje` + `fm_factor`): el receptor del REP es el **factor**.
+	  El cliente deudor y las referencias a sus facturas NO cambian.
+	- **Venta Mostrador** (`Factura Fiscal Mexico.fm_facturar_venta_mostrador`): receptor 'VENTA MOSTRADOR'.
+	Por defecto, el cliente del complemento (deudor).
+	"""
+	receptor_name = comp.customer
+	if not comp.payment_entry:
+		return receptor_name
+	pe = frappe.get_doc("Payment Entry", comp.payment_entry)
+	# Factoraje financiero: receptor fiscal = factor
+	if pe.get("fm_es_factoraje") and pe.get("fm_factor"):
+		receptor_name = pe.fm_factor
+	# Venta Mostrador (excluyente; las SIs deben ser homogéneas)
+	venta_mostrador_flags = set()
+	for ref in pe.get("references", []):
+		if ref.reference_doctype != "Sales Invoice":
+			continue
+		ffm_name = frappe.db.get_value("Sales Invoice", ref.reference_name, "fm_factura_fiscal_mx")
+		if not ffm_name:
+			continue
+		flag = frappe.db.get_value("Factura Fiscal Mexico", ffm_name, "fm_facturar_venta_mostrador") or 0
+		venta_mostrador_flags.add(int(flag))
+	if len(venta_mostrador_flags) > 1:
+		frappe.throw(
+			_(
+				"Las facturas de este pago tienen configuraciones de receptor distintas "
+				"(mezcla de Venta Mostrador y cliente normal). Separe el pago."
+			)
+		)
+	if venta_mostrador_flags == {1} and frappe.db.exists("Customer", "VENTA MOSTRADOR"):
+		receptor_name = "VENTA MOSTRADOR"
+	return receptor_name
+
+
 @frappe.whitelist()
 def timbrar_complemento_pago(complemento_name: str) -> dict:
 	"""
@@ -313,32 +351,8 @@ def timbrar_complemento_pago(complemento_name: str) -> dict:
 				)
 			)
 
-	# --- Datos del cliente ---
-	# Si las FFMs fueron timbradas como Venta Mostrador, usar ese receptor en el complemento.
-	# Todas las SIs del PE deben tener el mismo valor de fm_facturar_venta_mostrador.
-	receptor_name = comp.customer
-	if comp.payment_entry:
-		pe = frappe.get_doc("Payment Entry", comp.payment_entry)
-		venta_mostrador_flags = set()
-		for ref in pe.get("references", []):
-			if ref.reference_doctype != "Sales Invoice":
-				continue
-			ffm_name = frappe.db.get_value("Sales Invoice", ref.reference_name, "fm_factura_fiscal_mx")
-			if not ffm_name:
-				continue
-			flag = frappe.db.get_value("Factura Fiscal Mexico", ffm_name, "fm_facturar_venta_mostrador") or 0
-			venta_mostrador_flags.add(int(flag))
-
-		if len(venta_mostrador_flags) > 1:
-			frappe.throw(
-				_(
-					"Las facturas de este pago tienen configuraciones de receptor distintas "
-					"(mezcla de Venta Mostrador y cliente normal). Separe el pago."
-				)
-			)
-		if venta_mostrador_flags == {1}:
-			if frappe.db.exists("Customer", "VENTA MOSTRADOR"):
-				receptor_name = "VENTA MOSTRADOR"
+	# --- Datos del cliente (receptor fiscal; puede diferir del deudor) ---
+	receptor_name = _resolver_receptor_complemento(comp)
 	customer_data = _build_customer_data(receptor_name, comp.company)
 
 	# --- Construir data[] de Pago (modelo canónico `pagos`; fallback legacy a escalares) ---

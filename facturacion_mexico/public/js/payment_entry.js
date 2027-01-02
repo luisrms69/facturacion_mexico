@@ -7,6 +7,8 @@ frappe.ui.form.on("Payment Entry", {
 	refresh(frm) {
 		_hide_technical_checkboxes(frm);
 		_inject_complemento_summary(frm); // widget HTML — display rico, conservado
+		_factoraje_ui(frm);
+		_mop_reqd(frm);
 
 		if (frm.doc.docstatus !== 1) return;
 
@@ -25,7 +27,66 @@ frappe.ui.form.on("Payment Entry", {
 	fm_complemento_pago(frm) {
 		_inject_complemento_summary(frm);
 	},
+	fm_es_factoraje(frm) {
+		_factoraje_ui(frm);
+	},
+	mode_of_payment(frm) {
+		_factoraje_ui(frm);
+	},
+	fm_require_complement(frm) {
+		_mop_reqd(frm);
+	},
 });
+
+// ── Forma de Pago obligatoria cuando el cobro requiere Complemento (PPD timbrada) ──
+// UX: marca mode_of_payment como requerido según fm_require_complement (fuente de verdad del
+// servidor). El servidor valida el dato al contabilizar; esto solo acompaña la captura.
+function _mop_reqd(frm) {
+	frm.toggle_reqd("mode_of_payment", !!frm.doc.fm_require_complement);
+}
+
+// ── Factoraje financiero: UX de paid_to en compensación (forma 17) ─────────
+// El servidor (before_validate) es la fuente de verdad: fuerza paid_to = cuenta de intereses
+// configurada por empresa. Aquí solo se acompaña la UX: se permite que el filtro muestre la
+// cuenta de gasto y, en compensación de factoraje, se impide que el operador la sustituya.
+
+function _es_compensacion(frm) {
+	const mop = frm.doc.mode_of_payment || "";
+	return /^17\b/.test(mop.trim());
+}
+
+function _factoraje_ui(frm) {
+	const factoraje = !!frm.doc.fm_es_factoraje;
+
+	// Ampliar el filtro de paid_to SOLO en factoraje: además de Bank/Cash nativo, permitir la
+	// cuenta de gasto de la empresa (la cuenta de intereses configurada). Fuera de factoraje no
+	// se toca el comportamiento nativo.
+	frm.set_query("paid_to", function (doc) {
+		if (factoraje && doc.payment_type === "Receive") {
+			// Factoraje: filtro amplio (cuentas hoja de la empresa) para permitir la cuenta de
+			// intereses de gasto; el servidor valida que sea la cuenta configurada y de gasto.
+			return { filters: { company: doc.company, is_group: 0 } };
+		}
+		// Comportamiento nativo intacto fuera de factoraje.
+		return {
+			filters: { company: doc.company, is_group: 0, account_type: ["in", ["Bank", "Cash"]] },
+		};
+	});
+
+	// En compensación de factoraje el operador NO sustituye la cuenta: read-only (el servidor la fija).
+	const compensacion = factoraje && _es_compensacion(frm);
+	const lock = compensacion && frm.doc.docstatus === 0;
+	frm.set_df_property("paid_to", "read_only", lock ? 1 : 0);
+	if (lock) {
+		frm.set_df_property(
+			"paid_to",
+			"description",
+			__(
+				"Factoraje por compensación: la cuenta se fija automáticamente a la cuenta de intereses configurada por empresa."
+			)
+		);
+	}
+}
 
 // ── Aplicar botones desde fiscal_state ─────────────────────────────────────
 
